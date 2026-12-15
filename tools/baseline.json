@@ -1,0 +1,3046 @@
+{
+  "source_file": "c:\\Users\\Manki\\Desktop\\Chess.orig.py",
+  "line_count": 9803,
+  "py_compile": {
+    "returncode": 0,
+    "stdout": "",
+    "stderr": ""
+  },
+  "selftest": {
+    "returncode": 0,
+    "stdout": "PASS  winPct(0) == 50\nPASS  moveAcc(no loss) ~ 100\nPASS  moveAcc clamps to [0,100]\nPASS  start position: White to move (start)\nPASS  after e2e4: Black to move (history)\nPASS  castling transition found\nPASS  en-passant transition found\nPASS  promotion transition found\nPASS  mid-game placement without proof: turn from legality only\nPASS  manual set_turn makes the turn known\nPASS  after manual turn, next move is tracked (history)\nPASS  set_turn before any position is refused\nPASS  knight g1f3 L-arrow tip on f3 (flipped=False)\nPASS  straight arrow keeps 3 control points (flipped=False)\nPASS  knight g1f3 L-arrow tip on f3 (flipped=True)\nPASS  straight arrow keeps 3 control points (flipped=True)\nPASS  detects and edge-snaps the exact 8x8 board in a loose crop (black_bottom=False)  got (47, 52, 640) want (47, 52, 640)\nPASS  orientation from image (black_bottom=False) conf=1.00\nPASS  detects and edge-snaps the exact 8x8 board in a loose crop (black_bottom=True)  got (47, 52, 640) want (47, 52, 640)\nPASS  orientation from image (black_bottom=True) conf=1.00\nPASS  no board in plain noise\nPASS  tracker baseline: start position, turn known (source start)\nPASS  start -> e4 -> e5 -> Nf3: turn_known and source 'history' every step\nPASS  garbage placement -> gap=True, turn_known preserved, baseline kept\nPASS  5 consecutive gaps restart the baseline\nPASS  TrackerStore JSON round trip\nPASS  geometry keeps exact physical detection rect\nPASS  overlay rect remains square after logical mapping\nPASS  eval_bar_fraction(0) == 0.5\nPASS  eval_bar_fraction(+1000) == 1.0\nPASS  eval_bar_fraction(-1000) == 0.0\nPASS  eval bar rect: flush left / right, same height as the board\nPASS  engine tiers: tier 0 uses the configured values\nPASS  engine tiers never exceed their caps\nPASS  analysis cache separates engine modes\nPASS  analysis cache separates job purposes\nPASS  6 moves logged\nPASS  PGN loads and replays to the same final position\nPASS  queue_order: 5 plies replayed in order, tracker ends on the final position\nPASS  queue_skip_identical: the second identical snapshot is skipped\nPASS  queue_hold_engine: no job during the burst, exactly one after it drains\nPASS  gate_hand_no_queue: a piece in hand (hard hold) queues nothing\nPASS  overflow_backoff: oldest dropped, polling slowed (<= x3) then restored\nPASS  gap_jitter_pawn: one jittery frame is a held gap, the next real move is tracked, no reset\nPASS  declare_terminal: 1-0 rejected on a Black mate, 0-1 accepted, turn no longer known\nPASS  material anim: final state equals the static bar\nPASS  engine_registry_handshake: uciok -> ok, none -> fail, readyok required when asked\nPASS  engine_registry_migration: old paths seeded once, never overwritten\nPASS  bars_no_blank_on_stale: eval bar and material bar keep fill, score and counts\nALL OK\n",
+    "stderr": ""
+  },
+  "top_level_nodes": [
+    {
+      "index": 0,
+      "kind": "Expr",
+      "names": [
+        "__doc__"
+      ],
+      "lineno": 268,
+      "end_lineno": 305,
+      "ast_sha256": "52f96169b1e4558237f2c8ccf20b09c0e111269acb42f2a9612fb66a1d963b2d"
+    },
+    {
+      "index": 1,
+      "kind": "Import",
+      "names": [
+        "import os"
+      ],
+      "lineno": 307,
+      "end_lineno": 307,
+      "ast_sha256": "ac3a74d6dd975a8e8fe4b7f85fce794793a9355595b850e3926964913948d386"
+    },
+    {
+      "index": 2,
+      "kind": "Import",
+      "names": [
+        "import sys"
+      ],
+      "lineno": 308,
+      "end_lineno": 308,
+      "ast_sha256": "f7252e3c1dbe1d5edf1f34c020a58a05b55f706b2c1d9479eae91f9a9d4be275"
+    },
+    {
+      "index": 3,
+      "kind": "Import",
+      "names": [
+        "import sysconfig"
+      ],
+      "lineno": 309,
+      "end_lineno": 309,
+      "ast_sha256": "a732057bd36792e647df33a62afb566c8875ed624da69f3650fc8462d63e7299"
+    },
+    {
+      "index": 4,
+      "kind": "Import",
+      "names": [
+        "import io"
+      ],
+      "lineno": 310,
+      "end_lineno": 310,
+      "ast_sha256": "eb75a54c5d0d93fbb694f468951613f2f071166afbbe97a52903fa47a7cef914"
+    },
+    {
+      "index": 5,
+      "kind": "Import",
+      "names": [
+        "import html as _html"
+      ],
+      "lineno": 311,
+      "end_lineno": 311,
+      "ast_sha256": "83541d55fb9d52ba563258650dabe46fa0137b9d99dee275d970a92e4d97ba8a"
+    },
+    {
+      "index": 6,
+      "kind": "Import",
+      "names": [
+        "import json"
+      ],
+      "lineno": 312,
+      "end_lineno": 312,
+      "ast_sha256": "211ee42757705c7e350e70e36b762987a737f5e9c268f2a343e2dbfcb8fbea75"
+    },
+    {
+      "index": 7,
+      "kind": "Import",
+      "names": [
+        "import time"
+      ],
+      "lineno": 313,
+      "end_lineno": 313,
+      "ast_sha256": "ff05bad0fd9a7212d3cd85fd2726055168be21bc8f6e0d93b29965794b0675d4"
+    },
+    {
+      "index": 8,
+      "kind": "Import",
+      "names": [
+        "import math"
+      ],
+      "lineno": 314,
+      "end_lineno": 314,
+      "ast_sha256": "f329650e2c61a07a1bab85b32296a6d93760e313e108904819fa27d09cf3954d"
+    },
+    {
+      "index": 9,
+      "kind": "Import",
+      "names": [
+        "import glob"
+      ],
+      "lineno": 315,
+      "end_lineno": 315,
+      "ast_sha256": "825e8478e1d21d59ac770179810f78f8461226a4cd7b559fbe3d351ec9e3cc81"
+    },
+    {
+      "index": 10,
+      "kind": "Import",
+      "names": [
+        "import shutil"
+      ],
+      "lineno": 316,
+      "end_lineno": 316,
+      "ast_sha256": "b461ae95c16c1e73a466fdd306ad6da693ead3a324e5d33627958cc4a2f47e36"
+    },
+    {
+      "index": 11,
+      "kind": "Import",
+      "names": [
+        "import subprocess"
+      ],
+      "lineno": 317,
+      "end_lineno": 317,
+      "ast_sha256": "9d97d469cf8d66465563e1e22c6dab3b6107819aba2d9956c7080016c1ab9c1b"
+    },
+    {
+      "index": 12,
+      "kind": "Import",
+      "names": [
+        "import importlib.util"
+      ],
+      "lineno": 318,
+      "end_lineno": 318,
+      "ast_sha256": "866a97c0a29d398dc2bf8a74409548dccd9bb5221f4bf0f58ad1a37ef83e5260"
+    },
+    {
+      "index": 13,
+      "kind": "Import",
+      "names": [
+        "import logging"
+      ],
+      "lineno": 319,
+      "end_lineno": 319,
+      "ast_sha256": "12943183c5b9deb37f3c8f9fd50f5cfa760fd97b60aac308b882508bc763173e"
+    },
+    {
+      "index": 14,
+      "kind": "Import",
+      "names": [
+        "import logging.handlers"
+      ],
+      "lineno": 320,
+      "end_lineno": 320,
+      "ast_sha256": "abb68746642a207d657d41d0f4b39724339b6cb4dd29a0572fe153d93b9709c6"
+    },
+    {
+      "index": 15,
+      "kind": "Import",
+      "names": [
+        "import threading"
+      ],
+      "lineno": 321,
+      "end_lineno": 321,
+      "ast_sha256": "80f21c52b46d18d972ae93db225486a900db10799e9bdba98d07dbcc819ff502"
+    },
+    {
+      "index": 16,
+      "kind": "Import",
+      "names": [
+        "import traceback"
+      ],
+      "lineno": 322,
+      "end_lineno": 322,
+      "ast_sha256": "daeb2f83800194e0f0fe2bbb6dd603d3e3cb4fc48ac5272304b52ee8789b9831"
+    },
+    {
+      "index": 17,
+      "kind": "Import",
+      "names": [
+        "import itertools"
+      ],
+      "lineno": 323,
+      "end_lineno": 323,
+      "ast_sha256": "9d2cc8ebc4feb4ea6bfbe3c8706b6a00c7386308c531d8f8124555057d24e30f"
+    },
+    {
+      "index": 18,
+      "kind": "Import",
+      "names": [
+        "import webbrowser"
+      ],
+      "lineno": 324,
+      "end_lineno": 324,
+      "ast_sha256": "1719149fd8c014bd21feba0a9620e7758eb6e3f501cfdbb465be6cfdd992826d"
+    },
+    {
+      "index": 19,
+      "kind": "Import",
+      "names": [
+        "import dataclasses"
+      ],
+      "lineno": 325,
+      "end_lineno": 325,
+      "ast_sha256": "c7bbcfbe6750248dd06991f3580dea83c8102f9c6aa326a7739fe6b6e2e55247"
+    },
+    {
+      "index": 20,
+      "kind": "Import",
+      "names": [
+        "import urllib.request"
+      ],
+      "lineno": 326,
+      "end_lineno": 326,
+      "ast_sha256": "6e0f76526c6d4c47fb54fd80b1a9075af18e040d8abcba786757ca55a9676c61"
+    },
+    {
+      "index": 21,
+      "kind": "Import",
+      "names": [
+        "import urllib.error"
+      ],
+      "lineno": 327,
+      "end_lineno": 327,
+      "ast_sha256": "532ccfe0e99dc9f7dd9a19d39a519260f8bf1f46371d3201bb6e5911bc220869"
+    },
+    {
+      "index": 22,
+      "kind": "Import",
+      "names": [
+        "import zipfile"
+      ],
+      "lineno": 328,
+      "end_lineno": 328,
+      "ast_sha256": "4123c8e546e07497699149dda363dc8539207c3974a8a7d70400f73212c30178"
+    },
+    {
+      "index": 23,
+      "kind": "Import",
+      "names": [
+        "import hashlib"
+      ],
+      "lineno": 329,
+      "end_lineno": 329,
+      "ast_sha256": "092cb77ae0770f1627b29bf41b2732722fbcc3a0e1d77a79674801800a2721d1"
+    },
+    {
+      "index": 24,
+      "kind": "ImportFrom",
+      "names": [
+        "from collections import OrderedDict, deque"
+      ],
+      "lineno": 330,
+      "end_lineno": 330,
+      "ast_sha256": "16492056642bebc5cd3d8e517199ed7adf9f825d004f696a9203f851af62bc88"
+    },
+    {
+      "index": 25,
+      "kind": "ImportFrom",
+      "names": [
+        "from dataclasses import dataclass, field"
+      ],
+      "lineno": 331,
+      "end_lineno": 331,
+      "ast_sha256": "5a46818000a4ba65186172bb0cb9a4b5dbc848a8a97f892692ffc6df7d8c6953"
+    },
+    {
+      "index": 26,
+      "kind": "ImportFrom",
+      "names": [
+        "from datetime import datetime"
+      ],
+      "lineno": 332,
+      "end_lineno": 332,
+      "ast_sha256": "7dfb3769531200798c4deb8bbda03645308321ac7bb6617fd61bec0e8f7e67b3"
+    },
+    {
+      "index": 27,
+      "kind": "ImportFrom",
+      "names": [
+        "from typing import Dict, List, Optional, Sequence, Tuple"
+      ],
+      "lineno": 333,
+      "end_lineno": 333,
+      "ast_sha256": "f0b5a189e06d8ef72fe8f7e2e59172707f082ea0870264171efb1b493963304d"
+    },
+    {
+      "index": 28,
+      "kind": "Import",
+      "names": [
+        "import numpy as np"
+      ],
+      "lineno": 335,
+      "end_lineno": 335,
+      "ast_sha256": "271fc31378e1108a9784c29c3c4768de571ce080301b4ad9721ba767fcf5842b"
+    },
+    {
+      "index": 29,
+      "kind": "Import",
+      "names": [
+        "import cv2"
+      ],
+      "lineno": 336,
+      "end_lineno": 336,
+      "ast_sha256": "7a31e288972eb22ae42069a60474eded67cbda26f121199acbb29072962f0f69"
+    },
+    {
+      "index": 30,
+      "kind": "Import",
+      "names": [
+        "import chess"
+      ],
+      "lineno": 337,
+      "end_lineno": 337,
+      "ast_sha256": "c1bbdbb62cfd9087105dc8d446340404dba5db059da221e5da9c30dd31349a6e"
+    },
+    {
+      "index": 31,
+      "kind": "Import",
+      "names": [
+        "import chess.engine"
+      ],
+      "lineno": 338,
+      "end_lineno": 338,
+      "ast_sha256": "73bf147f694c01aeef85b30a57ad7f792d4a47ee0892dd8f69c904386591c4b0"
+    },
+    {
+      "index": 32,
+      "kind": "Import",
+      "names": [
+        "import chess.pgn"
+      ],
+      "lineno": 339,
+      "end_lineno": 339,
+      "ast_sha256": "79e10fd9747a3a7a58e0f5990efa376bdaf9a1749cad83b68df74d4cf94c183f"
+    },
+    {
+      "index": 33,
+      "kind": "Import",
+      "names": [
+        "import chess.svg"
+      ],
+      "lineno": 340,
+      "end_lineno": 340,
+      "ast_sha256": "1bafbfe83a8161c090181ca790e7cb90957064c90315b58e5aa653c2e51b95a8"
+    },
+    {
+      "index": 34,
+      "kind": "Import",
+      "names": [
+        "import mss"
+      ],
+      "lineno": 341,
+      "end_lineno": 341,
+      "ast_sha256": "50d112e0f33e694d5dd90b6c84dabb9c1896a1ca5cdb01e32dd856da540c2937"
+    },
+    {
+      "index": 35,
+      "kind": "ImportFrom",
+      "names": [
+        "from PIL import Image"
+      ],
+      "lineno": 342,
+      "end_lineno": 342,
+      "ast_sha256": "eb355e0b2477a9d207a50accb1e41c8347717cb90a6348625683dd4c9e8e9888"
+    },
+    {
+      "index": 36,
+      "kind": "ImportFrom",
+      "names": [
+        "from PyQt5.QtWidgets import QApplication, QMainWindow, QWidget, QPushButton, QVBoxLayout, QHBoxLayout, QLabel, QFrame, QCheckBox, QPlainTextEdit, QLineEdit, QToolButton, QProgressBar, QInputDialog, QSlider, QToolTip, QSizePolicy, QComboBox, QDialog, QSpinBox, QFileDialog, QMessageBox, QShortcut, QGridLayout, QMenu, QSpacerItem"
+      ],
+      "lineno": 344,
+      "end_lineno": 349,
+      "ast_sha256": "af51db2362dfaf48280b5c45f414b4508a1842d6a51000149bfc18b9b2f35e10"
+    },
+    {
+      "index": 37,
+      "kind": "ImportFrom",
+      "names": [
+        "from PyQt5.QtCore import Qt, QRect, QRectF, QPoint, QPointF, QByteArray, QThread, QTimer, QObject, QPropertyAnimation, QVariantAnimation, QEasingCurve, QSettings, pyqtSignal"
+      ],
+      "lineno": 350,
+      "end_lineno": 353,
+      "ast_sha256": "12f5e0f162fe17deaf8db683f7e15ce38c90d02a3b33a3da404797d5c2b78d3d"
+    },
+    {
+      "index": 38,
+      "kind": "ImportFrom",
+      "names": [
+        "from PyQt5.QtGui import QPainter, QColor, QGuiApplication, QPolygonF, QBrush, QPainterPath, QLinearGradient, QPen, QFont, QFontMetrics, QPalette, QPixmap, QIcon, QKeySequence, QImage, QFontMetricsF, QCursor"
+      ],
+      "lineno": 354,
+      "end_lineno": 358,
+      "ast_sha256": "f6de5eca56882b93c02aeabe8abedaff4675e29e7be4cd40c6a3b538c8d9787f"
+    },
+    {
+      "index": 39,
+      "kind": "ImportFrom",
+      "names": [
+        "from PyQt5.QtSvg import QSvgRenderer"
+      ],
+      "lineno": 359,
+      "end_lineno": 359,
+      "ast_sha256": "c196367060d1327f184e9f82c90a85b40294e2a699eea9b3a17f31cf31172bbc"
+    },
+    {
+      "index": 40,
+      "kind": "Assign",
+      "names": [
+        "APP_NAME"
+      ],
+      "lineno": 362,
+      "end_lineno": 362,
+      "ast_sha256": "8bd21c6faa204b83eeb0e273e2053c4c6630ecd396f43537c06e00830b1662b8"
+    },
+    {
+      "index": 41,
+      "kind": "Assign",
+      "names": [
+        "APP_VERSION"
+      ],
+      "lineno": 363,
+      "end_lineno": 363,
+      "ast_sha256": "8f8d6b0f002f9d99dfb3aca7beebedc763a89ced4e7544b9d8c39f1e55400d81"
+    },
+    {
+      "index": 42,
+      "kind": "Assign",
+      "names": [
+        "ORG_NAME"
+      ],
+      "lineno": 364,
+      "end_lineno": 364,
+      "ast_sha256": "d7dffe7e4d991425b67fd4500eaece6ecd81e2d80143ca248eebe7637fd009eb"
+    },
+    {
+      "index": 43,
+      "kind": "Assign",
+      "names": [
+        "EMPTY_PLACEMENT"
+      ],
+      "lineno": 365,
+      "end_lineno": 365,
+      "ast_sha256": "01bece25fbc4cbb30bdb7c02c93598e17716f4af71adbfb98a43c95c478fe4d7"
+    },
+    {
+      "index": 44,
+      "kind": "Assign",
+      "names": [
+        "DEPTH_MIN"
+      ],
+      "lineno": 366,
+      "end_lineno": 366,
+      "ast_sha256": "8223daadb178c4a999f2695218fc6585c7c995847f3275c536bed80c828a1de3"
+    },
+    {
+      "index": 45,
+      "kind": "Assign",
+      "names": [
+        "DEPTH_MAX"
+      ],
+      "lineno": 367,
+      "end_lineno": 367,
+      "ast_sha256": "8d0745c487eae8d3f4527173d89450ea62b683121cec27432e8bfa7d24eeae14"
+    },
+    {
+      "index": 46,
+      "kind": "Assign",
+      "names": [
+        "MAX_MULTIPV"
+      ],
+      "lineno": 368,
+      "end_lineno": 368,
+      "ast_sha256": "3c000d4895d11cdc255af6accd6dbe9918b47570b80c07ee98fd4da4597e8021"
+    },
+    {
+      "index": 47,
+      "kind": "Assign",
+      "names": [
+        "CLEAR_GRACE"
+      ],
+      "lineno": 369,
+      "end_lineno": 369,
+      "ast_sha256": "670aacb9de641f1d89c178b2b8acc38477a3225a3cfc8e3ecdaf0e5d49aa8ca4"
+    },
+    {
+      "index": 48,
+      "kind": "Assign",
+      "names": [
+        "PANEL_WIDTH"
+      ],
+      "lineno": 370,
+      "end_lineno": 370,
+      "ast_sha256": "1c8b093bd722dd4ff55dc2d08bcf3adfd2cb91bc3057f80930187dcd293309ef"
+    },
+    {
+      "index": 49,
+      "kind": "Assign",
+      "names": [
+        "POLL_IDLE"
+      ],
+      "lineno": 373,
+      "end_lineno": 373,
+      "ast_sha256": "d2776dcc9722842f514466c9d0b3353bf73d5c0d7a86647835ae5ec8350db8e7"
+    },
+    {
+      "index": 50,
+      "kind": "Assign",
+      "names": [
+        "POLL_WATCH"
+      ],
+      "lineno": 374,
+      "end_lineno": 374,
+      "ast_sha256": "58f0abac41b0a09b84120fa0a74d750dec6ca0a8e55b187ed8839807f2e662b8"
+    },
+    {
+      "index": 51,
+      "kind": "Assign",
+      "names": [
+        "POLL_PENDING"
+      ],
+      "lineno": 375,
+      "end_lineno": 375,
+      "ast_sha256": "b2bc945d77d8c22dda73f9da1f300ea58cdec5edc44ac9e093e221a1dceed95f"
+    },
+    {
+      "index": 52,
+      "kind": "Assign",
+      "names": [
+        "NO_BOARD_RETRY"
+      ],
+      "lineno": 376,
+      "end_lineno": 376,
+      "ast_sha256": "386a071e847e8d47c28ec86e413d3f9db443cd464591631eba395c69589411d3"
+    },
+    {
+      "index": 53,
+      "kind": "Assign",
+      "names": [
+        "REFINE_PERIOD"
+      ],
+      "lineno": 377,
+      "end_lineno": 377,
+      "ast_sha256": "9442a676b26335b9ce2f83242120e908b0b4434fc4121cb975163d4f1f1f34f6"
+    },
+    {
+      "index": 54,
+      "kind": "Assign",
+      "names": [
+        "SETTLE_SECONDS"
+      ],
+      "lineno": 378,
+      "end_lineno": 378,
+      "ast_sha256": "2f883fa451d8437cb2fcf79d5021426740e551599e9d9db6b43ee04fef6c0e75"
+    },
+    {
+      "index": 55,
+      "kind": "Assign",
+      "names": [
+        "SETTLE_PIXEL_THR"
+      ],
+      "lineno": 379,
+      "end_lineno": 379,
+      "ast_sha256": "7b8c46009642c8b7cde6dbdb4f03198a1524ff52ab6d71e457a0910438d961f1"
+    },
+    {
+      "index": 56,
+      "kind": "Assign",
+      "names": [
+        "SETTLE_NAP"
+      ],
+      "lineno": 380,
+      "end_lineno": 380,
+      "ast_sha256": "8fac38215e62f301124d5aae198d44b174a61a25427f81237627a9b476b941d3"
+    },
+    {
+      "index": 57,
+      "kind": "Assign",
+      "names": [
+        "SETTLE_MAX_WAIT"
+      ],
+      "lineno": 381,
+      "end_lineno": 381,
+      "ast_sha256": "c33fdc1c4d6781cfb0f99428f553a654ed90923066fa75933342a99f82b425cc"
+    },
+    {
+      "index": 58,
+      "kind": "Assign",
+      "names": [
+        "SNAPSHOT_FRESHNESS"
+      ],
+      "lineno": 382,
+      "end_lineno": 382,
+      "ast_sha256": "9b6b056cfc140e9a6efbd5abeaac3a5798e7ede1e130ffb2fde6d1854f016ddb"
+    },
+    {
+      "index": 59,
+      "kind": "Assign",
+      "names": [
+        "SNAPSHOT_MARGIN_FRAC"
+      ],
+      "lineno": 383,
+      "end_lineno": 383,
+      "ast_sha256": "f9203a8cc058c40a15a6062cf626ea3aaca1ebec97d707a8fa59bb1895e1fb9a"
+    },
+    {
+      "index": 60,
+      "kind": "Assign",
+      "names": [
+        "FAIL_BACKOFF"
+      ],
+      "lineno": 384,
+      "end_lineno": 384,
+      "ast_sha256": "a60db2c3aaffe80c3208ea774391d28697861f08db18e90c8dac77fa6d1805ed"
+    },
+    {
+      "index": 61,
+      "kind": "Assign",
+      "names": [
+        "REDETECT_MIN_GAP"
+      ],
+      "lineno": 385,
+      "end_lineno": 385,
+      "ast_sha256": "082c2701df55b619088c86a832a41f372127da99fb25804012d8e863572acfcb"
+    },
+    {
+      "index": 62,
+      "kind": "Assign",
+      "names": [
+        "SHOT_POLL"
+      ],
+      "lineno": 388,
+      "end_lineno": 388,
+      "ast_sha256": "95dc3c15a0ce09941fec5722e18119b8937232a0fcf1623dafd0885426cf4efb"
+    },
+    {
+      "index": 63,
+      "kind": "Assign",
+      "names": [
+        "SHOT_SETTLE"
+      ],
+      "lineno": 389,
+      "end_lineno": 389,
+      "ast_sha256": "0d73acb35846293c259cbd1191b0625260cb96b47bdfee0074f655ec6754e017"
+    },
+    {
+      "index": 64,
+      "kind": "Assign",
+      "names": [
+        "SHOT_QUEUE_MAX"
+      ],
+      "lineno": 390,
+      "end_lineno": 390,
+      "ast_sha256": "ac39f40671355131b73defedd0b960cffc6b73fdd73592d434455067812ef3be"
+    },
+    {
+      "index": 65,
+      "kind": "Assign",
+      "names": [
+        "SHOT_LAG"
+      ],
+      "lineno": 391,
+      "end_lineno": 391,
+      "ast_sha256": "02d4868c744f3cd076f2fc9fc42f134e0abd82fc2e43d5777e7690d120b11d46"
+    },
+    {
+      "index": 66,
+      "kind": "Assign",
+      "names": [
+        "SHOT_BACKOFF_STEP"
+      ],
+      "lineno": 392,
+      "end_lineno": 392,
+      "ast_sha256": "f26362503d721ca74c4b19a11afa649705c71ee9f853e3335bbabb772899bd79"
+    },
+    {
+      "index": 67,
+      "kind": "Assign",
+      "names": [
+        "SHOT_BACKOFF_MAX"
+      ],
+      "lineno": 393,
+      "end_lineno": 393,
+      "ast_sha256": "44e00a9e280c231574fc2165411b619fcdf3568f15bbae9c648b4c178681cc7d"
+    },
+    {
+      "index": 68,
+      "kind": "Assign",
+      "names": [
+        "SHOT_BACKOFF_SECS"
+      ],
+      "lineno": 394,
+      "end_lineno": 394,
+      "ast_sha256": "7b065a1da57ef8c4672fee4ef2483a53d6a28d7d16e767554762497b736d11f5"
+    },
+    {
+      "index": 69,
+      "kind": "Assign",
+      "names": [
+        "SHOT_STATS_PERIOD"
+      ],
+      "lineno": 395,
+      "end_lineno": 395,
+      "ast_sha256": "07dfdbe895bc865fd699f51e988dcbe1e793f21dd3de57528f1508fe8e98ad1e"
+    },
+    {
+      "index": 70,
+      "kind": "Assign",
+      "names": [
+        "GATE_MAX_HOLD"
+      ],
+      "lineno": 398,
+      "end_lineno": 398,
+      "ast_sha256": "1b4de485517ae1a704f35b394b33c7fb561c60d03872775384f82a1363f1dc20"
+    },
+    {
+      "index": 71,
+      "kind": "Assign",
+      "names": [
+        "GATE_CURSOR_QUIET"
+      ],
+      "lineno": 399,
+      "end_lineno": 399,
+      "ast_sha256": "7579d4de4f1a09cf6cfe41de6678048db0e6be30b9db8530ee9a470d1ac968ba"
+    },
+    {
+      "index": 72,
+      "kind": "Assign",
+      "names": [
+        "GATE_PIECE_DSTD"
+      ],
+      "lineno": 400,
+      "end_lineno": 400,
+      "ast_sha256": "aabbcabd7cf6aff714415fa406271f502a838960355721a759b1d297b37f5e8c"
+    },
+    {
+      "index": 73,
+      "kind": "Assign",
+      "names": [
+        "GATE_OCCUPIED_STD"
+      ],
+      "lineno": 401,
+      "end_lineno": 401,
+      "ast_sha256": "f41cdfb851a75bf8c353850323d5569e5535b67211079b681cedc7b80066120e"
+    },
+    {
+      "index": 74,
+      "kind": "Assign",
+      "names": [
+        "GATE_REPLACE_DIFF"
+      ],
+      "lineno": 402,
+      "end_lineno": 402,
+      "ast_sha256": "95371fefa5df838bdab7dfdc3e1eb085a0c63e29e2c9121cf70196d45a317451"
+    },
+    {
+      "index": 75,
+      "kind": "Assign",
+      "names": [
+        "GATE_JUMP_SQUARES"
+      ],
+      "lineno": 403,
+      "end_lineno": 403,
+      "ast_sha256": "d2bb2d3f600334bfe028d31b84010392cb85211aa34cf2fee47614bdb1d46df6"
+    },
+    {
+      "index": 76,
+      "kind": "Assign",
+      "names": [
+        "GATE_MISS_LIMIT"
+      ],
+      "lineno": 404,
+      "end_lineno": 404,
+      "ast_sha256": "1605d776fef4fb5f24f8bc31dad595341d1d796ecd4fcf801933e7340486374b"
+    },
+    {
+      "index": 77,
+      "kind": "Assign",
+      "names": [
+        "REPAIR_MAX_DIFF"
+      ],
+      "lineno": 407,
+      "end_lineno": 407,
+      "ast_sha256": "6d8d337db10a2b795b7026b45f7a5dad3987be8af4115e9ed1e3ef8d056aac56"
+    },
+    {
+      "index": 78,
+      "kind": "Assign",
+      "names": [
+        "REPAIR_MIN_MARGIN"
+      ],
+      "lineno": 408,
+      "end_lineno": 408,
+      "ast_sha256": "c5e08e3b187ffda639463dea61fa6bd70e6ba388fa776461ab7c70dc02ae21ba"
+    },
+    {
+      "index": 79,
+      "kind": "Assign",
+      "names": [
+        "GEOM_JITTER_PX"
+      ],
+      "lineno": 411,
+      "end_lineno": 411,
+      "ast_sha256": "ee1ee3a328bd90b3342c8662dc6dad76b73336d50d472b1de4dee741372a2101"
+    },
+    {
+      "index": 80,
+      "kind": "Assign",
+      "names": [
+        "MIN_SQUARE_PX"
+      ],
+      "lineno": 412,
+      "end_lineno": 412,
+      "ast_sha256": "ce25f1d891217bb909d68a5eaa18361f4c4fbe46ee2b41a48d524459c6cc7b4d"
+    },
+    {
+      "index": 81,
+      "kind": "Assign",
+      "names": [
+        "MIN_CONTRAST"
+      ],
+      "lineno": 413,
+      "end_lineno": 413,
+      "ast_sha256": "f36fb4bbc35bc15e214f8c2962f6863a3b31910adc62cc70f7c2a5cf912571f7"
+    },
+    {
+      "index": 82,
+      "kind": "Assign",
+      "names": [
+        "MIN_ALT_MATCH"
+      ],
+      "lineno": 414,
+      "end_lineno": 414,
+      "ast_sha256": "3ff89e937099c9a066915e35c666c40eb16a05f993a99783c06c60d3773823f1"
+    },
+    {
+      "index": 83,
+      "kind": "Assign",
+      "names": [
+        "MAX_ANALYSIS_SECONDS"
+      ],
+      "lineno": 417,
+      "end_lineno": 417,
+      "ast_sha256": "8c76a5b5a54b3c405d8bff1291a0e54ad8897e7747905d44b06435f4b4ef8c1a"
+    },
+    {
+      "index": 84,
+      "kind": "Assign",
+      "names": [
+        "CACHE_SIZE"
+      ],
+      "lineno": 418,
+      "end_lineno": 418,
+      "ast_sha256": "1768980bd2c8a91209e39a599818b942aaa4e5a6fbd56bedb6c16f462b36f7fa"
+    },
+    {
+      "index": 85,
+      "kind": "Assign",
+      "names": [
+        "BACKOFF_BASE"
+      ],
+      "lineno": 419,
+      "end_lineno": 419,
+      "ast_sha256": "df932d448e5e178ef569d5fbae18fae614338d081478b391d6fb7eecdbdf64d8"
+    },
+    {
+      "index": 86,
+      "kind": "Assign",
+      "names": [
+        "BACKOFF_CAP"
+      ],
+      "lineno": 420,
+      "end_lineno": 420,
+      "ast_sha256": "39917a4c0d4afe18db10995004194f050b8ad260dceef96d17d404d04ffa275b"
+    },
+    {
+      "index": 87,
+      "kind": "Assign",
+      "names": [
+        "SUCCESS_RESTORE_AFTER"
+      ],
+      "lineno": 421,
+      "end_lineno": 421,
+      "ast_sha256": "aa943b6e34e289cce8f6aac0d1ad419ddb62b6982289f557db00aef8aaa8e076"
+    },
+    {
+      "index": 88,
+      "kind": "Assign",
+      "names": [
+        "MINIMAL_DEPTH_CAP"
+      ],
+      "lineno": 422,
+      "end_lineno": 422,
+      "ast_sha256": "ab282f0d00c8499a8603c5022a7f07a00d84bd62f21762bf085872213f12c979"
+    },
+    {
+      "index": 89,
+      "kind": "Assign",
+      "names": [
+        "MAIA_ELO_MIN"
+      ],
+      "lineno": 423,
+      "end_lineno": 423,
+      "ast_sha256": "f76ab0c0f7830931939b773f37c867eef9c01846e1c9c3547946f6fa9837b2ce"
+    },
+    {
+      "index": 90,
+      "kind": "Assign",
+      "names": [
+        "MAIA_ELO_MAX"
+      ],
+      "lineno": 424,
+      "end_lineno": 424,
+      "ast_sha256": "248b3dde8385e5f628c03987bcb327211f5c2272d8371e1a64ba624a5cc7be0c"
+    },
+    {
+      "index": 91,
+      "kind": "Assign",
+      "names": [
+        "MAIA_EVAL_DEPTH"
+      ],
+      "lineno": 425,
+      "end_lineno": 425,
+      "ast_sha256": "9dec3ccb0e91a82620de0839cb096d1d9b749be89266a849d7f759f5e7d032eb"
+    },
+    {
+      "index": 92,
+      "kind": "Assign",
+      "names": [
+        "GAP_RESET_LIMIT"
+      ],
+      "lineno": 428,
+      "end_lineno": 428,
+      "ast_sha256": "ce45a23648a17c795920c481ba9c2b01f3853170c30faaa89b5b8199fb32d4b9"
+    },
+    {
+      "index": 93,
+      "kind": "Assign",
+      "names": [
+        "KNIGHT_LONG_LEG_FIRST"
+      ],
+      "lineno": 431,
+      "end_lineno": 431,
+      "ast_sha256": "8453882c30bd3e07c4168d9d7af969df6b2f5d013bf30b79fe3bc7d6d8bb7aae"
+    },
+    {
+      "index": 94,
+      "kind": "Assign",
+      "names": [
+        "HIGHLIGHT_FILL_ALPHA"
+      ],
+      "lineno": 432,
+      "end_lineno": 432,
+      "ast_sha256": "b1ab0ac1538752602e6863e8540a6e5e10a2dd98dbfa44d0f9ef389579763b35"
+    },
+    {
+      "index": 95,
+      "kind": "Assign",
+      "names": [
+        "PV_OPACITY"
+      ],
+      "lineno": 433,
+      "end_lineno": 433,
+      "ast_sha256": "43453d6f304e0d8ed6ed50e36bc2b4d59148041aad4b17168470d7c759e23681"
+    },
+    {
+      "index": 96,
+      "kind": "Assign",
+      "names": [
+        "SWEEP_TIME"
+      ],
+      "lineno": 434,
+      "end_lineno": 434,
+      "ast_sha256": "4031b45e34e0ca775c6869beb5ebb28e06efc1dc16928b0101c1d7bd456165bf"
+    },
+    {
+      "index": 97,
+      "kind": "Assign",
+      "names": [
+        "DEBUG_KEEP"
+      ],
+      "lineno": 435,
+      "end_lineno": 435,
+      "ast_sha256": "6c8b1302d91905bf2e71f2e439d18867b117644c55d084939b3ea956b97cab35"
+    },
+    {
+      "index": 98,
+      "kind": "Assign",
+      "names": [
+        "EVAL_BAR_WIDTH"
+      ],
+      "lineno": 436,
+      "end_lineno": 436,
+      "ast_sha256": "85b8cf514e57ce001eaf7150c95197bfa8b95f3b1d5bccf24b8e35781797011f"
+    },
+    {
+      "index": 99,
+      "kind": "Assign",
+      "names": [
+        "EVAL_BAR_GAP"
+      ],
+      "lineno": 437,
+      "end_lineno": 437,
+      "ast_sha256": "6db510dbde23ffcc6f65393772c232d190ca46cf57e2b89d44483c6ecaf1efd9"
+    },
+    {
+      "index": 100,
+      "kind": "Assign",
+      "names": [
+        "SIDE_VALUES"
+      ],
+      "lineno": 439,
+      "end_lineno": 439,
+      "ast_sha256": "5e77509d1bd790039fec9d9e8a34e6301a62817bf1476b2cf6af9fd9e0af9b57"
+    },
+    {
+      "index": 101,
+      "kind": "Assign",
+      "names": [
+        "DEFAULTS"
+      ],
+      "lineno": 442,
+      "end_lineno": 493,
+      "ast_sha256": "0a704694fa6655f59332cbd1937a25f90b3971cbfdacabce294459be39698531"
+    },
+    {
+      "index": 102,
+      "kind": "Assign",
+      "names": [
+        "SETTING_KEYS"
+      ],
+      "lineno": 495,
+      "end_lineno": 500,
+      "ast_sha256": "9d0b9459354839eef41cc8fe23aa5bd5a3087f14ed4bc3bbe356861d64f1ed66"
+    },
+    {
+      "index": 103,
+      "kind": "ClassDef",
+      "names": [
+        "Config"
+      ],
+      "lineno": 503,
+      "end_lineno": 551,
+      "ast_sha256": "55003af147fad234bd8dfbd8e40d74892c7e427d25d054b54a8086018a840899"
+    },
+    {
+      "index": 104,
+      "kind": "Assign",
+      "names": [
+        "cfg"
+      ],
+      "lineno": 554,
+      "end_lineno": 554,
+      "ast_sha256": "1c8a13f9dd4ae8b11a0eaa4882a0ee07194c8d8782cf4312a37e128e5b9ea898"
+    },
+    {
+      "index": 105,
+      "kind": "Assign",
+      "names": [
+        "C_BG"
+      ],
+      "lineno": 558,
+      "end_lineno": 558,
+      "ast_sha256": "1dad7fd2e7c5229eaaefe168acdeb92038e9c85a384afa296200c42ac2ae1a63"
+    },
+    {
+      "index": 106,
+      "kind": "Assign",
+      "names": [
+        "C_SURFACE"
+      ],
+      "lineno": 559,
+      "end_lineno": 559,
+      "ast_sha256": "5bd641ee8619a43a3e9f3606e619ccf194d1aa44f917c4a4bb28c692f0c0d6da"
+    },
+    {
+      "index": 107,
+      "kind": "Assign",
+      "names": [
+        "C_BORDER"
+      ],
+      "lineno": 560,
+      "end_lineno": 560,
+      "ast_sha256": "7560c6fc2818ef6528d40ae36d2587fc94e01a9136203b2cdbb05b9fd77558d4"
+    },
+    {
+      "index": 108,
+      "kind": "Assign",
+      "names": [
+        "C_BORDER_HI"
+      ],
+      "lineno": 561,
+      "end_lineno": 561,
+      "ast_sha256": "70a8f0abe5472aeecb55b0505d5a5ac48ea65bb3c78aba47d7bfaeaf04a10461"
+    },
+    {
+      "index": 109,
+      "kind": "Assign",
+      "names": [
+        "C_TEXT"
+      ],
+      "lineno": 562,
+      "end_lineno": 562,
+      "ast_sha256": "4be9944ac6e785c75b6155af193d5b1ffd4a4edf52f4ba611cbef661ec99feb7"
+    },
+    {
+      "index": 110,
+      "kind": "Assign",
+      "names": [
+        "C_MUTED"
+      ],
+      "lineno": 563,
+      "end_lineno": 563,
+      "ast_sha256": "389d9530f42deb1181ba5cf23fc468e9130fc1bba62233f678935dae637deab9"
+    },
+    {
+      "index": 111,
+      "kind": "Assign",
+      "names": [
+        "C_FAINT"
+      ],
+      "lineno": 564,
+      "end_lineno": 564,
+      "ast_sha256": "e0a292128a13b72554e3baf1144a9c244646bffa4399b45f1d7a349179dc3612"
+    },
+    {
+      "index": 112,
+      "kind": "Assign",
+      "names": [
+        "C_ACCENT"
+      ],
+      "lineno": 565,
+      "end_lineno": 565,
+      "ast_sha256": "122e8e423e07fe3bc77b3b3375e46b38ae970a5883898c7ea737f5f2b8a8d196"
+    },
+    {
+      "index": 113,
+      "kind": "Assign",
+      "names": [
+        "C_ACCENT_H"
+      ],
+      "lineno": 566,
+      "end_lineno": 566,
+      "ast_sha256": "857b58633dbce5f06083a259e37bef32d4fbae5a0b2e564ce400693ce43a1a82"
+    },
+    {
+      "index": 114,
+      "kind": "Assign",
+      "names": [
+        "C_ACCENT_P"
+      ],
+      "lineno": 567,
+      "end_lineno": 567,
+      "ast_sha256": "c6371f057ada3b26048eae675da935f4be8ebe3791e78c3d919ec435c54733c1"
+    },
+    {
+      "index": 115,
+      "kind": "Assign",
+      "names": [
+        "C_GREEN_DARK"
+      ],
+      "lineno": 568,
+      "end_lineno": 568,
+      "ast_sha256": "334f4ae72dc8bd4bdbb3bbe52da964342f8ef53406c3b5c1be2cc1dba4a4e65b"
+    },
+    {
+      "index": 116,
+      "kind": "Assign",
+      "names": [
+        "C_HOVER_ARROW"
+      ],
+      "lineno": 569,
+      "end_lineno": 569,
+      "ast_sha256": "3e0ef609539c443705fb287c856f38289785c6d0b5e2f4c1ea31ea0013ac7d2e"
+    },
+    {
+      "index": 117,
+      "kind": "Assign",
+      "names": [
+        "C_SKY"
+      ],
+      "lineno": 570,
+      "end_lineno": 570,
+      "ast_sha256": "13e49d427d62f0a9e5ec23a9256d5b6a84b50f160f9d28db2cc7d5c748d80c3f"
+    },
+    {
+      "index": 118,
+      "kind": "Assign",
+      "names": [
+        "C_DANGER"
+      ],
+      "lineno": 571,
+      "end_lineno": 571,
+      "ast_sha256": "ec0ee997ca21f6234b5cca71a1da2fadf590967dfb41c842835c271dbf959e53"
+    },
+    {
+      "index": 119,
+      "kind": "Assign",
+      "names": [
+        "C_DANGER_H"
+      ],
+      "lineno": 572,
+      "end_lineno": 572,
+      "ast_sha256": "1afd016922e793b45e168ba1e5ece0598f3e0d700a56ed222c4c1b4f03e05bc2"
+    },
+    {
+      "index": 120,
+      "kind": "Assign",
+      "names": [
+        "C_DANGER_P"
+      ],
+      "lineno": 573,
+      "end_lineno": 573,
+      "ast_sha256": "8c3140dad54cae373ab99ae70f3113fe8e72e7591d6c77151bfe06c90a484502"
+    },
+    {
+      "index": 121,
+      "kind": "Assign",
+      "names": [
+        "C_OK"
+      ],
+      "lineno": 574,
+      "end_lineno": 574,
+      "ast_sha256": "a6ffab69d7a2d3e1e0db1a365a549ed00bf3f4700fcb293ae867d096b9bb84f4"
+    },
+    {
+      "index": 122,
+      "kind": "Assign",
+      "names": [
+        "C_WARN"
+      ],
+      "lineno": 575,
+      "end_lineno": 575,
+      "ast_sha256": "41ba21361e4b014a3e8231192df0f13cfe019211ba7f77414087d4fc63785cbe"
+    },
+    {
+      "index": 123,
+      "kind": "Assign",
+      "names": [
+        "C_SCAN_WARN"
+      ],
+      "lineno": 576,
+      "end_lineno": 576,
+      "ast_sha256": "8fe55fdd4809389e2c7307a5b64186095c2a69bf32792d635db578ec2493c71f"
+    },
+    {
+      "index": 124,
+      "kind": "Assign",
+      "names": [
+        "ARROW_ALPHA"
+      ],
+      "lineno": 578,
+      "end_lineno": 578,
+      "ast_sha256": "7f0b0751a219808f9339efea33466ab75e169e553a238b3bb83092ab5fa12ca7"
+    },
+    {
+      "index": 125,
+      "kind": "Assign",
+      "names": [
+        "ARROW_COLORS"
+      ],
+      "lineno": 579,
+      "end_lineno": 583,
+      "ast_sha256": "5d7d8d9550e621a7232e252f2f6471c3b1058cb384811126b592168e1a8210f7"
+    },
+    {
+      "index": 126,
+      "kind": "Assign",
+      "names": [
+        "MOVE_DOT"
+      ],
+      "lineno": 584,
+      "end_lineno": 584,
+      "ast_sha256": "edf4131e900bf15b7c338fb09cf9ba9ecc5629f7dbda56e62473a13387d65fa8"
+    },
+    {
+      "index": 127,
+      "kind": "Assign",
+      "names": [
+        "MOVE_TEXT"
+      ],
+      "lineno": 585,
+      "end_lineno": 585,
+      "ast_sha256": "79b396c2bfb9421dfd9cc788bdde74445ada4883b47abae5612fba70f644c324"
+    },
+    {
+      "index": 128,
+      "kind": "Assign",
+      "names": [
+        "CLASS_COLORS"
+      ],
+      "lineno": 586,
+      "end_lineno": 588,
+      "ast_sha256": "a651204600f1dcaac014ef6d30e0c2efa1226067602f30194c7d5b1caba6c714"
+    },
+    {
+      "index": 129,
+      "kind": "Assign",
+      "names": [
+        "ARROW_SHAFT_FRAC"
+      ],
+      "lineno": 590,
+      "end_lineno": 590,
+      "ast_sha256": "453a11cb314e1bebf2cfd5759a7a0d80a5d266346be2737c36a2f8b07a4ef167"
+    },
+    {
+      "index": 130,
+      "kind": "Assign",
+      "names": [
+        "ARROW_HEAD_W_FRAC"
+      ],
+      "lineno": 591,
+      "end_lineno": 591,
+      "ast_sha256": "69e024cf4ada71f03d75ad33cefeadda3fd32b06b0f7c0cff226f2561cbc6120"
+    },
+    {
+      "index": 131,
+      "kind": "Assign",
+      "names": [
+        "ARROW_HEAD_L_FRAC"
+      ],
+      "lineno": 592,
+      "end_lineno": 592,
+      "ast_sha256": "fda03351de1f91f138282fc1a1973474e68e012221dbfd8590089e5fd534d6d3"
+    },
+    {
+      "index": 132,
+      "kind": "Assign",
+      "names": [
+        "ARROW_TAIL_INSET"
+      ],
+      "lineno": 593,
+      "end_lineno": 593,
+      "ast_sha256": "5fa1775e637ff83bf720fd7c19be2e9fc9b36ab7800bdaac3453ea3d9f846c6d"
+    },
+    {
+      "index": 133,
+      "kind": "Assign",
+      "names": [
+        "ARROW_TIP_GAP"
+      ],
+      "lineno": 594,
+      "end_lineno": 594,
+      "ast_sha256": "f8bd56c80ec4e6ceb04ce7f88d2c22f9316c90041aa27e3d2b6a9d4a1e1cc7e9"
+    },
+    {
+      "index": 134,
+      "kind": "Assign",
+      "names": [
+        "Point"
+      ],
+      "lineno": 596,
+      "end_lineno": 596,
+      "ast_sha256": "4a3892553249bade9928b4465c04c0506e2a34a6732d19edeca8539dd857d008"
+    },
+    {
+      "index": 135,
+      "kind": "FunctionDef",
+      "names": [
+        "make_dark_palette"
+      ],
+      "lineno": 600,
+      "end_lineno": 613,
+      "ast_sha256": "026c552d8cf6c4b427dfe2f56bf42c3ceb3d14f1ca48fd8c857948db3060f7ef"
+    },
+    {
+      "index": 136,
+      "kind": "FunctionDef",
+      "names": [
+        "ease_out"
+      ],
+      "lineno": 616,
+      "end_lineno": 618,
+      "ast_sha256": "660fadb3e2d4a964f0a554338881475077cf510d9dc40e397427990ce21b20f0"
+    },
+    {
+      "index": 137,
+      "kind": "FunctionDef",
+      "names": [
+        "smoothstep"
+      ],
+      "lineno": 621,
+      "end_lineno": 623,
+      "ast_sha256": "3de133a9e4ddcbb09d3e0d74fb1d957d70fe9003d9042bc849b56c07e80754bb"
+    },
+    {
+      "index": 138,
+      "kind": "FunctionDef",
+      "names": [
+        "cell_rect"
+      ],
+      "lineno": 626,
+      "end_lineno": 643,
+      "ast_sha256": "0435928139168c305790770d0e81512f8fd2b688c712911a838f7885f9263623"
+    },
+    {
+      "index": 139,
+      "kind": "FunctionDef",
+      "names": [
+        "exclude_from_capture"
+      ],
+      "lineno": 646,
+      "end_lineno": 662,
+      "ast_sha256": "151acc52b3ad58d4177c4cf2ea72cb7d48d33628ca37dbc4450b0e79de0b7748"
+    },
+    {
+      "index": 140,
+      "kind": "Assign",
+      "names": [
+        "DATA_DIR"
+      ],
+      "lineno": 666,
+      "end_lineno": 666,
+      "ast_sha256": "549407d7712676a9e50464b6e6dc52b450a31bbb10143985bc6d7702c0ad9f7b"
+    },
+    {
+      "index": 141,
+      "kind": "Assign",
+      "names": [
+        "LOG_FILE"
+      ],
+      "lineno": 667,
+      "end_lineno": 667,
+      "ast_sha256": "2d98452b901ba3576505b14a4a0c9acfcedd55baa7fd83838523f75879dabdc7"
+    },
+    {
+      "index": 142,
+      "kind": "Assign",
+      "names": [
+        "GAMES_DIR"
+      ],
+      "lineno": 668,
+      "end_lineno": 668,
+      "ast_sha256": "6a3783caf102a29faf64dbb6c3495f05f9c69aea460cf72cdce2b1e11cc9204d"
+    },
+    {
+      "index": 143,
+      "kind": "Assign",
+      "names": [
+        "DEBUG_DIR"
+      ],
+      "lineno": 669,
+      "end_lineno": 669,
+      "ast_sha256": "88e262536aad14bc53128fd9416ed051a216bb92ec0d4f6355e8575647e186f8"
+    },
+    {
+      "index": 144,
+      "kind": "Assign",
+      "names": [
+        "_file_logger"
+      ],
+      "lineno": 670,
+      "end_lineno": 670,
+      "ast_sha256": "e406e49c0e6e4d20bd15e62f655160c62267adcc6bc680028d7d1d1afbb85750"
+    },
+    {
+      "index": 145,
+      "kind": "FunctionDef",
+      "names": [
+        "setup_file_logging"
+      ],
+      "lineno": 673,
+      "end_lineno": 682,
+      "ast_sha256": "ca62d674d0bd8ae5a1eda6e4726f0c18a34a5296b8e08ec43f8821bd44096333"
+    },
+    {
+      "index": 146,
+      "kind": "FunctionDef",
+      "names": [
+        "file_log"
+      ],
+      "lineno": 685,
+      "end_lineno": 690,
+      "ast_sha256": "e9c622f8b79ba403a47063d1f4dd68e7076616f9a08c710d96eba01528ff9af3"
+    },
+    {
+      "index": 147,
+      "kind": "FunctionDef",
+      "names": [
+        "install_excepthook"
+      ],
+      "lineno": 693,
+      "end_lineno": 697,
+      "ast_sha256": "e21941ce31e090cbe9579c56c6a38709559418642d59a652548b28e92aa28706"
+    },
+    {
+      "index": 148,
+      "kind": "FunctionDef",
+      "names": [
+        "find_stockfish"
+      ],
+      "lineno": 700,
+      "end_lineno": 714,
+      "ast_sha256": "85ff14643051e3b634cadfbe0c3e9b5041b8447514319b5706bc551ed8d7576b"
+    },
+    {
+      "index": 149,
+      "kind": "FunctionDef",
+      "names": [
+        "open_engine"
+      ],
+      "lineno": 717,
+      "end_lineno": 730,
+      "ast_sha256": "b09b81512618dea4f3c29d0026392947d46137c2fa9357d6793dfecd6d04e978"
+    },
+    {
+      "index": 150,
+      "kind": "Assign",
+      "names": [
+        "ENGINE_TIERS"
+      ],
+      "lineno": 733,
+      "end_lineno": 738,
+      "ast_sha256": "7b68cd2aa8540b472d3aadc1b67660c09d8425fae52abc0980a83b939cea1ac4"
+    },
+    {
+      "index": 151,
+      "kind": "FunctionDef",
+      "names": [
+        "tier_limits"
+      ],
+      "lineno": 741,
+      "end_lineno": 746,
+      "ast_sha256": "06095fbf41a12dce2f0dd1464dcd3b6fd500267fc504e8c10c94b5d6e1ca8c03"
+    },
+    {
+      "index": 152,
+      "kind": "FunctionDef",
+      "names": [
+        "open_engine_tier"
+      ],
+      "lineno": 749,
+      "end_lineno": 752,
+      "ast_sha256": "aee4a04bfe7a258e30adf4e84a02bc19bc76463267215ead28c556ff58a5181a"
+    },
+    {
+      "index": 153,
+      "kind": "FunctionDef",
+      "names": [
+        "maia_command"
+      ],
+      "lineno": 755,
+      "end_lineno": 763,
+      "ast_sha256": "44724de4d16260540e35fff060eedba884b7841892f935013131971907433f28"
+    },
+    {
+      "index": 154,
+      "kind": "FunctionDef",
+      "names": [
+        "maia_installed"
+      ],
+      "lineno": 766,
+      "end_lineno": 770,
+      "ast_sha256": "c2843dce681f22ada4dd3dfb5d36f7f5075dfc145e59bb95b2f5e3d524dc8e0c"
+    },
+    {
+      "index": 155,
+      "kind": "FunctionDef",
+      "names": [
+        "validate_maia_uci"
+      ],
+      "lineno": 774,
+      "end_lineno": 795,
+      "ast_sha256": "01751d82e48c366c8eb3c6882dc8fa3941c28704b47982f71322fe2748672f91"
+    },
+    {
+      "index": 156,
+      "kind": "FunctionDef",
+      "names": [
+        "open_engine_maia"
+      ],
+      "lineno": 799,
+      "end_lineno": 813,
+      "ast_sha256": "586cf8e63f26eca4fe7923e3b1a491b18a54b1ac1fe15a8dd5d4e4284e99b999"
+    },
+    {
+      "index": 157,
+      "kind": "Assign",
+      "names": [
+        "SF_REPO_API"
+      ],
+      "lineno": 816,
+      "end_lineno": 816,
+      "ast_sha256": "5e84738723c93982736dd871d15e9a028ff3f2932efae143ef381f00047ed4f0"
+    },
+    {
+      "index": 158,
+      "kind": "Assign",
+      "names": [
+        "SF_DOWNLOAD_DIR"
+      ],
+      "lineno": 817,
+      "end_lineno": 817,
+      "ast_sha256": "e0ff99988b036c954c939adad2160a9e93585a2778963f9961cd62765cae7a4b"
+    },
+    {
+      "index": 159,
+      "kind": "Assign",
+      "names": [
+        "SF_UPDATE_CHECK_INTERVAL"
+      ],
+      "lineno": 818,
+      "end_lineno": 818,
+      "ast_sha256": "fc24a6e3c7d19f67f41a5bd3f810a1630dc1995786bbaf162b4aa5ccda4285d6"
+    },
+    {
+      "index": 160,
+      "kind": "FunctionDef",
+      "names": [
+        "path_is_within"
+      ],
+      "lineno": 821,
+      "end_lineno": 830,
+      "ast_sha256": "e00164cbff0c988dd2d831d84bb304547b32a734a601ccb1f02d39b45b975e85"
+    },
+    {
+      "index": 161,
+      "kind": "ClassDef",
+      "names": [
+        "MaiaInstallerThread"
+      ],
+      "lineno": 833,
+      "end_lineno": 928,
+      "ast_sha256": "d6934b24c0f96374d17825aca19a61971ca4baf19daa54fa8a115b6fd371b61c"
+    },
+    {
+      "index": 162,
+      "kind": "Assign",
+      "names": [
+        "ENGINE_KINDS"
+      ],
+      "lineno": 935,
+      "end_lineno": 935,
+      "ast_sha256": "3005c1fb67475ac7f82ccd0c51247f3870565b970ed932893081572b55e0ea36"
+    },
+    {
+      "index": 163,
+      "kind": "ClassDef",
+      "names": [
+        "EngineSpec"
+      ],
+      "lineno": 939,
+      "end_lineno": 955,
+      "ast_sha256": "997cf21514c09e55f84a37069f31ba41930b2bff84f6d5e9e06a42fcec94be42"
+    },
+    {
+      "index": 164,
+      "kind": "ClassDef",
+      "names": [
+        "EngineRegistry"
+      ],
+      "lineno": 958,
+      "end_lineno": 1091,
+      "ast_sha256": "4a34eefcb92daf29f8d443374d92707840ce35c9c3cff1397bce333379afee8d"
+    },
+    {
+      "index": 165,
+      "kind": "Assign",
+      "names": [
+        "engine_registry"
+      ],
+      "lineno": 1094,
+      "end_lineno": 1094,
+      "ast_sha256": "1d51ae0ffc1b771c5fb01156411f5f5e165adfe0c123fc639f59ebccc58a851c"
+    },
+    {
+      "index": 166,
+      "kind": "FunctionDef",
+      "names": [
+        "download_stockfish"
+      ],
+      "lineno": 1097,
+      "end_lineno": 1149,
+      "ast_sha256": "476bd31370877e7e7b9201b9cda368b1baeddb7b0cb061713d2aec3c3e05d19b"
+    },
+    {
+      "index": 167,
+      "kind": "ClassDef",
+      "names": [
+        "EngineDownloadThread"
+      ],
+      "lineno": 1152,
+      "end_lineno": 1189,
+      "ast_sha256": "330fbceeeeb620a61db8930646db100e57d52c0399134d38b7a90a9c29c87de4"
+    },
+    {
+      "index": 168,
+      "kind": "ClassDef",
+      "names": [
+        "EngineDownloadDialog"
+      ],
+      "lineno": 1192,
+      "end_lineno": 1261,
+      "ast_sha256": "b8de22772a9549a0c7df28d19373d6ba5e23c22d342b23cb612344e1b5cba2d7"
+    },
+    {
+      "index": 169,
+      "kind": "ClassDef",
+      "names": [
+        "StockfishUpdater"
+      ],
+      "lineno": 1264,
+      "end_lineno": 1332,
+      "ast_sha256": "b6f7a38a46706acb640426f68e0e1d7e57ff572b7ac4100bdd22c5e1e6274eca"
+    },
+    {
+      "index": 170,
+      "kind": "FunctionDef",
+      "names": [
+        "make_app_icon"
+      ],
+      "lineno": 1335,
+      "end_lineno": 1347,
+      "ast_sha256": "1b92a0dce75850f9a6876cab754f0506d8ecb9560c88a6bbdd798b9cf93959e1"
+    },
+    {
+      "index": 171,
+      "kind": "ClassDef",
+      "names": [
+        "Backoff"
+      ],
+      "lineno": 1350,
+      "end_lineno": 1362,
+      "ast_sha256": "65e7ba190d9f5c061514fea448f11600ce70dfe867c769abbaff23becdd7e3c7"
+    },
+    {
+      "index": 172,
+      "kind": "Assign",
+      "names": [
+        "_predictor"
+      ],
+      "lineno": 1366,
+      "end_lineno": 1366,
+      "ast_sha256": "123464849f6e9f191b72ee8984a4349059ba25e9ed6948305e5e88c80da71eb2"
+    },
+    {
+      "index": 173,
+      "kind": "Assign",
+      "names": [
+        "_predictor_lock"
+      ],
+      "lineno": 1367,
+      "end_lineno": 1367,
+      "ast_sha256": "3b748f774d4dd801010460dfabd232deba5e54e4aec3a7d3a5f36b7cf8d02a15"
+    },
+    {
+      "index": 174,
+      "kind": "FunctionDef",
+      "names": [
+        "predictor_loaded"
+      ],
+      "lineno": 1370,
+      "end_lineno": 1371,
+      "ast_sha256": "1ed9f343ee121b4b004873086236c1d3d868d5e76ca5ba299c5a2fb4cef85251"
+    },
+    {
+      "index": 175,
+      "kind": "FunctionDef",
+      "names": [
+        "get_predictor"
+      ],
+      "lineno": 1374,
+      "end_lineno": 1380,
+      "ast_sha256": "145ab3865250b17a740fe61a0772da6608741711b961045f93ab8ec825f75a2d"
+    },
+    {
+      "index": 176,
+      "kind": "ClassDef",
+      "names": [
+        "PreloadBridge"
+      ],
+      "lineno": 1383,
+      "end_lineno": 1384,
+      "ast_sha256": "f86a77389a64e9c75d9f41cc72a48166c8891e172ad24b6287d764b0c2c49baa"
+    },
+    {
+      "index": 177,
+      "kind": "FunctionDef",
+      "names": [
+        "start_preload"
+      ],
+      "lineno": 1387,
+      "end_lineno": 1394,
+      "ast_sha256": "0d34d705d0428588c158bc03b6e49a32a5f032c07747e66591d9ce34b901b20b"
+    },
+    {
+      "index": 178,
+      "kind": "FunctionDef",
+      "names": [
+        "fmt_score"
+      ],
+      "lineno": 1400,
+      "end_lineno": 1407,
+      "ast_sha256": "c2909cd37e84fbdb1b3b9d7dced23a173ab24b013327dfbea16c76a8c8ac0f81"
+    },
+    {
+      "index": 179,
+      "kind": "FunctionDef",
+      "names": [
+        "score_cp_white"
+      ],
+      "lineno": 1410,
+      "end_lineno": 1421,
+      "ast_sha256": "c04a3a9e066a062e29cec2727f5649b4e8589efc4ec70bcec7415f8f469c2c08"
+    },
+    {
+      "index": 180,
+      "kind": "FunctionDef",
+      "names": [
+        "pov_cp"
+      ],
+      "lineno": 1424,
+      "end_lineno": 1425,
+      "ast_sha256": "703d7c8abfa0335dcbf71bc8de6ba15cc4f5f6f1997206f51f03b3923f2ab127"
+    },
+    {
+      "index": 181,
+      "kind": "FunctionDef",
+      "names": [
+        "win_pct"
+      ],
+      "lineno": 1428,
+      "end_lineno": 1430,
+      "ast_sha256": "0bb4c41d12f86393219a1ae9a1d35c004f512425c06b6f718ba422f1a24c1dc0"
+    },
+    {
+      "index": 182,
+      "kind": "Assign",
+      "names": [
+        "_WIN_SPAN"
+      ],
+      "lineno": 1433,
+      "end_lineno": 1433,
+      "ast_sha256": "3580231980b17347f75cf55c432c2b3270aa6f8ff7b2bc9d8c346c10d806767e"
+    },
+    {
+      "index": 183,
+      "kind": "FunctionDef",
+      "names": [
+        "eval_bar_fraction"
+      ],
+      "lineno": 1436,
+      "end_lineno": 1441,
+      "ast_sha256": "c945935f9dd11546ba5c30b9f3f0015698e6c8c8f763195e954cfb7b093785f2"
+    },
+    {
+      "index": 184,
+      "kind": "FunctionDef",
+      "names": [
+        "move_accuracy"
+      ],
+      "lineno": 1444,
+      "end_lineno": 1446,
+      "ast_sha256": "099ed3f6afc9ec162ede4e2cd1782a49d8ed2ccf3cc48d3f8878f74fcc2e7460"
+    },
+    {
+      "index": 185,
+      "kind": "Assign",
+      "names": [
+        "_PIECE_VAL"
+      ],
+      "lineno": 1449,
+      "end_lineno": 1449,
+      "ast_sha256": "cd414e02e3a7a7f7199e034cea16fc140a2e685c03250cb40c32363b0e91d66d"
+    },
+    {
+      "index": 186,
+      "kind": "FunctionDef",
+      "names": [
+        "_swap_gain"
+      ],
+      "lineno": 1452,
+      "end_lineno": 1463,
+      "ast_sha256": "0a909d591547886608064eb462ba4ea0941d6f00ddad5d64407d5bee44cae36f"
+    },
+    {
+      "index": 187,
+      "kind": "FunctionDef",
+      "names": [
+        "is_sacrifice"
+      ],
+      "lineno": 1466,
+      "end_lineno": 1483,
+      "ast_sha256": "c410d94140264a4118caa1e85fde49efc5ae557a42575603bab6712a7c036d58"
+    },
+    {
+      "index": 188,
+      "kind": "FunctionDef",
+      "names": [
+        "is_book_line"
+      ],
+      "lineno": 1486,
+      "end_lineno": 1492,
+      "ast_sha256": "19ef6359908623111908f8a16b18a879699f3c22f48af195530da97499d9cb8d"
+    },
+    {
+      "index": 189,
+      "kind": "FunctionDef",
+      "names": [
+        "classify_move_ex"
+      ],
+      "lineno": 1495,
+      "end_lineno": 1512,
+      "ast_sha256": "be122dfc521d75633a01dd32275281fce7d12190ed8cebe3ecc4d806222c0c00"
+    },
+    {
+      "index": 190,
+      "kind": "FunctionDef",
+      "names": [
+        "classify_move"
+      ],
+      "lineno": 1515,
+      "end_lineno": 1526,
+      "ast_sha256": "c1162e953df46d910ae3f19d488e8e2b86c335e237fe71235a6dd6970daf9cfb"
+    },
+    {
+      "index": 191,
+      "kind": "ClassDef",
+      "names": [
+        "BoardGeometry"
+      ],
+      "lineno": 1533,
+      "end_lineno": 1545,
+      "ast_sha256": "63ffa78ed75865b1c837a67e0a97393328a9ca2c85a4b51b4aa2427d9710c76e"
+    },
+    {
+      "index": 192,
+      "kind": "FunctionDef",
+      "names": [
+        "make_geometry"
+      ],
+      "lineno": 1548,
+      "end_lineno": 1561,
+      "ast_sha256": "10344c9ea9212f33f335e4f8546ae57b66b6f4133986b6a3cb3be81e121d2da9"
+    },
+    {
+      "index": 193,
+      "kind": "FunctionDef",
+      "names": [
+        "snap_rect_to_capture_grid"
+      ],
+      "lineno": 1564,
+      "end_lineno": 1570,
+      "ast_sha256": "9637e4cb9e5ce5f019fb90fb954271ea0a2a617eb689ebef2f968d9ab6909f51"
+    },
+    {
+      "index": 194,
+      "kind": "FunctionDef",
+      "names": [
+        "rect_for_overlay"
+      ],
+      "lineno": 1573,
+      "end_lineno": 1585,
+      "ast_sha256": "e9d2e80137eebb59003152fecae49f494c4d074b02be4a1bc837bab57a289465"
+    },
+    {
+      "index": 195,
+      "kind": "FunctionDef",
+      "names": [
+        "snap_board_edges"
+      ],
+      "lineno": 1588,
+      "end_lineno": 1633,
+      "ast_sha256": "3ca4814c2b91414cad3e84135a4b6fdf8a9f6b774f9038731a084643f6749ff6"
+    },
+    {
+      "index": 196,
+      "kind": "ClassDef",
+      "names": [
+        "SquareInfo"
+      ],
+      "lineno": 1637,
+      "end_lineno": 1641,
+      "ast_sha256": "9d10b4688354e91cb3a4272a169e6007592b4b3b9c9f5420d7f9d11130ccbb5f"
+    },
+    {
+      "index": 197,
+      "kind": "ClassDef",
+      "names": [
+        "BoardModel"
+      ],
+      "lineno": 1644,
+      "end_lineno": 1663,
+      "ast_sha256": "4f3570d6035c24e858fcfacae4493280e1d60a883c9b8bb59141645697fa8cd9"
+    },
+    {
+      "index": 198,
+      "kind": "FunctionDef",
+      "names": [
+        "_straight_arrow"
+      ],
+      "lineno": 1669,
+      "end_lineno": 1693,
+      "ast_sha256": "82088661963969324eda792a0ec60a0a01ab6c1475ef5fa89290b4624234bbb1"
+    },
+    {
+      "index": 199,
+      "kind": "FunctionDef",
+      "names": [
+        "_knight_arrow"
+      ],
+      "lineno": 1696,
+      "end_lineno": 1736,
+      "ast_sha256": "deb8ff80a97b49ed53f17d98bf2a022f289ad9955d43e000878c5fb5c13f8cb5"
+    },
+    {
+      "index": 200,
+      "kind": "FunctionDef",
+      "names": [
+        "arrow_geometry"
+      ],
+      "lineno": 1739,
+      "end_lineno": 1745,
+      "ast_sha256": "4d8bf0088427e9f68734e9985c9c740812838b44504b33b20461e0c7b31f76f2"
+    },
+    {
+      "index": 201,
+      "kind": "ClassDef",
+      "names": [
+        "ArrowSpec"
+      ],
+      "lineno": 1749,
+      "end_lineno": 1753,
+      "ast_sha256": "1b381087335a0552b7bcb77d9c3944f95c95475953de7fdbea54a4d0488dd2a5"
+    },
+    {
+      "index": 202,
+      "kind": "Assign",
+      "names": [
+        "_CHK"
+      ],
+      "lineno": 1759,
+      "end_lineno": 1759,
+      "ast_sha256": "a9a75693188a3b152ebec9e202f1167ad427e3e463ac83bacfb9eeaf3351e38c"
+    },
+    {
+      "index": 203,
+      "kind": "FunctionDef",
+      "names": [
+        "shot_to_bgr"
+      ],
+      "lineno": 1762,
+      "end_lineno": 1765,
+      "ast_sha256": "5560fc89c7e4b1705c20c8dd5b00a3108751f6a77f7885b4519e9d8c7a0513a7"
+    },
+    {
+      "index": 204,
+      "kind": "FunctionDef",
+      "names": [
+        "bgr_to_pil"
+      ],
+      "lineno": 1768,
+      "end_lineno": 1769,
+      "ast_sha256": "e314e7b86d413028b795f5305826b45720307e2854dddd5f02dfd2a161757e16"
+    },
+    {
+      "index": 205,
+      "kind": "FunctionDef",
+      "names": [
+        "settle_pixels"
+      ],
+      "lineno": 1772,
+      "end_lineno": 1774,
+      "ast_sha256": "a94b353a5ae6bae6ee47583621896bf87fd743fce3bf793dee9b15b6979efea3"
+    },
+    {
+      "index": 206,
+      "kind": "FunctionDef",
+      "names": [
+        "squares_moved"
+      ],
+      "lineno": 1777,
+      "end_lineno": 1785,
+      "ast_sha256": "81d4c5a1725df7b7c4ab4e16bf66f6ffe3a08e6ce3c14e49c057987e92325cbb"
+    },
+    {
+      "index": 207,
+      "kind": "FunctionDef",
+      "names": [
+        "cell_values"
+      ],
+      "lineno": 1788,
+      "end_lineno": 1809,
+      "ast_sha256": "637a89de0201b8bcc6f6b985263857958737f2b47e627137d22a8226b20a8ad2"
+    },
+    {
+      "index": 208,
+      "kind": "FunctionDef",
+      "names": [
+        "checker_score"
+      ],
+      "lineno": 1812,
+      "end_lineno": 1813,
+      "ast_sha256": "46f9d8eba2155a8304add3d59789e7832ae6baff7a339b17fb8027dc7caadb56"
+    },
+    {
+      "index": 209,
+      "kind": "FunctionDef",
+      "names": [
+        "validate_cells"
+      ],
+      "lineno": 1816,
+      "end_lineno": 1824,
+      "ast_sha256": "910be2bbad54e0872f70fc21a57719bf97f950e25b67c862424afa0431ed4593"
+    },
+    {
+      "index": 210,
+      "kind": "ClassDef",
+      "names": [
+        "DetectResult"
+      ],
+      "lineno": 1828,
+      "end_lineno": 1835,
+      "ast_sha256": "186342751448b7cde8e546722f05d364ef08860ce9995ad594d0415d83d49fea"
+    },
+    {
+      "index": 211,
+      "kind": "ClassDef",
+      "names": [
+        "BoardDetector"
+      ],
+      "lineno": 1838,
+      "end_lineno": 1986,
+      "ast_sha256": "615b20a689a2811bf0b83e7946453a2ae4618e0b321ad35ae2eee99715e843e4"
+    },
+    {
+      "index": 212,
+      "kind": "FunctionDef",
+      "names": [
+        "parse_bbox_candidates"
+      ],
+      "lineno": 1989,
+      "end_lineno": 2015,
+      "ast_sha256": "0484872901b9d285968508165284835d244bb97cf18805901a166352f99ebbcc"
+    },
+    {
+      "index": 213,
+      "kind": "FunctionDef",
+      "names": [
+        "estimate_orientation"
+      ],
+      "lineno": 2018,
+      "end_lineno": 2062,
+      "ast_sha256": "e8ed6a82b4bbd5f0c50b055738b9934d5a8010002c6f40616fd6202dd9fa5c9c"
+    },
+    {
+      "index": 214,
+      "kind": "Assign",
+      "names": [
+        "_STRUCT_BAD"
+      ],
+      "lineno": 2068,
+      "end_lineno": 2068,
+      "ast_sha256": "8d0be1d2ae3d2b380d05858f66b9007899a74149c92cf30e60e875342c98fe69"
+    },
+    {
+      "index": 215,
+      "kind": "FunctionDef",
+      "names": [
+        "infer_castling_fen"
+      ],
+      "lineno": 2071,
+      "end_lineno": 2084,
+      "ast_sha256": "aa9bcc19612ffd16fe7f5cdc7ccabcb6219f246bb6719a458a0079f1beb7890c"
+    },
+    {
+      "index": 216,
+      "kind": "FunctionDef",
+      "names": [
+        "board_from_placement"
+      ],
+      "lineno": 2087,
+      "end_lineno": 2090,
+      "ast_sha256": "ee6488b8107a14a3ced333e34e1e0d6b6f56821f89cf76305a515fed2229db0d"
+    },
+    {
+      "index": 217,
+      "kind": "FunctionDef",
+      "names": [
+        "_status_ok"
+      ],
+      "lineno": 2093,
+      "end_lineno": 2094,
+      "ast_sha256": "5a4ebaac594da73038b2ee0b435b7f9d9a4e32683d16f1faee6b1ea087e91cf2"
+    },
+    {
+      "index": 218,
+      "kind": "FunctionDef",
+      "names": [
+        "determine_turn"
+      ],
+      "lineno": 2097,
+      "end_lineno": 2112,
+      "ast_sha256": "689902bed93f5f8e4103c9279fa815c14750d9d3e6502283ac8b41ce80622846"
+    },
+    {
+      "index": 219,
+      "kind": "FunctionDef",
+      "names": [
+        "position_is_legal"
+      ],
+      "lineno": 2115,
+      "end_lineno": 2116,
+      "ast_sha256": "38e83de5e8095338263c7f0162a95b876db7a62105dfc0e66d19ea6d9fd0e6f4"
+    },
+    {
+      "index": 220,
+      "kind": "FunctionDef",
+      "names": [
+        "find_transition"
+      ],
+      "lineno": 2119,
+      "end_lineno": 2128,
+      "ast_sha256": "45df82bfd354b9da557bac355aa533782daa7fb5bb0d57b0bfb3f8011bf9cc3d"
+    },
+    {
+      "index": 221,
+      "kind": "FunctionDef",
+      "names": [
+        "diff_squares"
+      ],
+      "lineno": 2132,
+      "end_lineno": 2143,
+      "ast_sha256": "91bfa2ac248865932a3c0479006a7e6ef4f5a21da19e8380adf172fd206c0f92"
+    },
+    {
+      "index": 222,
+      "kind": "FunctionDef",
+      "names": [
+        "describe_gap"
+      ],
+      "lineno": 2146,
+      "end_lineno": 2162,
+      "ast_sha256": "66787811bbf0a46ed517bc5423d8542a72081b1674aab59d86e9653346f7f050"
+    },
+    {
+      "index": 223,
+      "kind": "FunctionDef",
+      "names": [
+        "find_transition_sequence"
+      ],
+      "lineno": 2165,
+      "end_lineno": 2194,
+      "ast_sha256": "4bb522e08049ba3e645a93cb952bdd06e0e620082bc6032456162f99439b1c17"
+    },
+    {
+      "index": 224,
+      "kind": "ClassDef",
+      "names": [
+        "TrackResult"
+      ],
+      "lineno": 2198,
+      "end_lineno": 2206,
+      "ast_sha256": "7078291de5cc3e44c03356ba058fdd90e9fd43d8b8b9f7f25908e07e987dbab7"
+    },
+    {
+      "index": 225,
+      "kind": "ClassDef",
+      "names": [
+        "TrackerStore"
+      ],
+      "lineno": 2211,
+      "end_lineno": 2242,
+      "ast_sha256": "922d01846e8b3fcab1392b7ad6e83bfb7571d991df025aae7abe66eb6bb8f50b"
+    },
+    {
+      "index": 226,
+      "kind": "ClassDef",
+      "names": [
+        "TurnTracker"
+      ],
+      "lineno": 2245,
+      "end_lineno": 2394,
+      "ast_sha256": "0e2620f080268699fe8962f16e0eae7ddff0811962a79fd3cc2a50b257998478"
+    },
+    {
+      "index": 227,
+      "kind": "ClassDef",
+      "names": [
+        "PositionEvent"
+      ],
+      "lineno": 2401,
+      "end_lineno": 2425,
+      "ast_sha256": "3b2ee92e0bf88eb01270c90c18d222c41e151470869a24a30f0ae304d4d31fb3"
+    },
+    {
+      "index": 228,
+      "kind": "ClassDef",
+      "names": [
+        "Job"
+      ],
+      "lineno": 2429,
+      "end_lineno": 2435,
+      "ast_sha256": "fa12e1b79688ee417857a3f5ad9b6d1ed6f6993f63b63618cadc7410f98151d2"
+    },
+    {
+      "index": 229,
+      "kind": "FunctionDef",
+      "names": [
+        "analysis_cache_key"
+      ],
+      "lineno": 2438,
+      "end_lineno": 2440,
+      "ast_sha256": "5898d8f31a6971923008c65937d647737643f36433fcbcad9003913041eecc4a"
+    },
+    {
+      "index": 230,
+      "kind": "ClassDef",
+      "names": [
+        "EngineLine"
+      ],
+      "lineno": 2445,
+      "end_lineno": 2449,
+      "ast_sha256": "69c85e4921d869a2ab420f9ab198d864a4f4e2d12bdb10d9f7017e387fddc76b"
+    },
+    {
+      "index": 231,
+      "kind": "ClassDef",
+      "names": [
+        "AnalysisResult"
+      ],
+      "lineno": 2453,
+      "end_lineno": 2466,
+      "ast_sha256": "81664be06a483dfad8214f455a85058c049ead6318c933e34c3b2774d1898783"
+    },
+    {
+      "index": 232,
+      "kind": "FunctionDef",
+      "names": [
+        "_engine_lines"
+      ],
+      "lineno": 2469,
+      "end_lineno": 2472,
+      "ast_sha256": "a6061668116bccaae15f1296efa45ea7bc0683da6bad5286e2f23355cafba374"
+    },
+    {
+      "index": 233,
+      "kind": "FunctionDef",
+      "names": [
+        "terminal_cp_white"
+      ],
+      "lineno": 2475,
+      "end_lineno": 2480,
+      "ast_sha256": "a16b22dfbf27175fe01b971af62715d55eab72bfca72c3d0c21c4ff6d1d8cfd3"
+    },
+    {
+      "index": 234,
+      "kind": "ClassDef",
+      "names": [
+        "EngineWorker"
+      ],
+      "lineno": 2486,
+      "end_lineno": 2816,
+      "ast_sha256": "95c2d70cee0b6aa201bc8abbf1b021d1ccdda710414691987edd2a47b96c6de9"
+    },
+    {
+      "index": 235,
+      "kind": "ClassDef",
+      "names": [
+        "BoardSelector"
+      ],
+      "lineno": 2822,
+      "end_lineno": 2926,
+      "ast_sha256": "1de9cad45a940615fdaaeb1a53bfd78497096ec9d51e81192ceee5d71745a0eb"
+    },
+    {
+      "index": 236,
+      "kind": "ClassDef",
+      "names": [
+        "ClockRegionSelector"
+      ],
+      "lineno": 2929,
+      "end_lineno": 2968,
+      "ast_sha256": "d7aa3ee0b42e6ed76156c3e0acbca2cb62c7ee63d478811bedaba0902a6ea81c"
+    },
+    {
+      "index": 237,
+      "kind": "ClassDef",
+      "names": [
+        "ClockConfirmOverlay"
+      ],
+      "lineno": 2970,
+      "end_lineno": 2981,
+      "ast_sha256": "ecf0def4d40897bd364a4af8a3e965cb1025c5250511be4432de5d7cf022ae51"
+    },
+    {
+      "index": 238,
+      "kind": "ClassDef",
+      "names": [
+        "CursorProbe"
+      ],
+      "lineno": 2989,
+      "end_lineno": 3023,
+      "ast_sha256": "fa9394806d94db93db86f26ed0ce1d30a7b1a9c702278077972c13ca6e4bff71"
+    },
+    {
+      "index": 239,
+      "kind": "FunctionDef",
+      "names": [
+        "block_diffs"
+      ],
+      "lineno": 3026,
+      "end_lineno": 3031,
+      "ast_sha256": "f101fe434f4d7d43225103423f494817120faa023871ea46fbfcc42d38867605"
+    },
+    {
+      "index": 240,
+      "kind": "FunctionDef",
+      "names": [
+        "square_texture"
+      ],
+      "lineno": 3034,
+      "end_lineno": 3039,
+      "ast_sha256": "ea655ef4f9d388291720466c56d7136ba312cc10a95cfa5b5edc3ff37f03c39f"
+    },
+    {
+      "index": 241,
+      "kind": "ClassDef",
+      "names": [
+        "GateVerdict"
+      ],
+      "lineno": 3043,
+      "end_lineno": 3048,
+      "ast_sha256": "d51147d4bb5a82c231bce38b646cc29922dc3181124502394ec9867ecb8bea0b"
+    },
+    {
+      "index": 242,
+      "kind": "ClassDef",
+      "names": [
+        "MoveGate"
+      ],
+      "lineno": 3051,
+      "end_lineno": 3172,
+      "ast_sha256": "5dcda8ff1f788d78e70d00881875aecbb387ff362ab5561be8aecadf219999da"
+    },
+    {
+      "index": 243,
+      "kind": "ClassDef",
+      "names": [
+        "Snapshot"
+      ],
+      "lineno": 3176,
+      "end_lineno": 3182,
+      "ast_sha256": "a8a2d32fc7035e1d933a27d60119a6002d3269c80a66e4f497ea755e28da3a4e"
+    },
+    {
+      "index": 244,
+      "kind": "ClassDef",
+      "names": [
+        "PollBackoff"
+      ],
+      "lineno": 3185,
+      "end_lineno": 3201,
+      "ast_sha256": "51610670b014698b1362cb9047a912f2fd2f16c5b2a4361baa4c225f1e52e260"
+    },
+    {
+      "index": 245,
+      "kind": "ClassDef",
+      "names": [
+        "EngineHold"
+      ],
+      "lineno": 3204,
+      "end_lineno": 3217,
+      "ast_sha256": "da44a1c042bddffad1da1d31ea3438b4e43e876ff5a59b5be110ea6bee51899b"
+    },
+    {
+      "index": 246,
+      "kind": "ClassDef",
+      "names": [
+        "ShotQueue"
+      ],
+      "lineno": 3220,
+      "end_lineno": 3284,
+      "ast_sha256": "291826debf024057f3490ccafb96dad86f3ae96f5cc40fbab148f13b7f3926f8"
+    },
+    {
+      "index": 247,
+      "kind": "ClassDef",
+      "names": [
+        "ShotCollector"
+      ],
+      "lineno": 3287,
+      "end_lineno": 3382,
+      "ast_sha256": "be68d6a9ebd1a0e99e4f18b95d92475da5e304a2c5aadb1907eb5bc8a62a6507"
+    },
+    {
+      "index": 248,
+      "kind": "FunctionDef",
+      "names": [
+        "_piece_diff"
+      ],
+      "lineno": 3385,
+      "end_lineno": 3386,
+      "ast_sha256": "b1a297e31a270e33b1d828ea42ae848a732a784b7fbc4a081238d56a6ee482b1"
+    },
+    {
+      "index": 249,
+      "kind": "FunctionDef",
+      "names": [
+        "replay_snapshots"
+      ],
+      "lineno": 3389,
+      "end_lineno": 3409,
+      "ast_sha256": "87df5e04c7152926b858cf6024a049a59ff810be87b7ebb01c0742fff2d78b72"
+    },
+    {
+      "index": 250,
+      "kind": "FunctionDef",
+      "names": [
+        "repair_noisy_read"
+      ],
+      "lineno": 3412,
+      "end_lineno": 3454,
+      "ast_sha256": "6f02c67d1be5c0d87571b0ca9c0c43f9df289992861948d4a4bcd11b61d6c674"
+    },
+    {
+      "index": 251,
+      "kind": "ClassDef",
+      "names": [
+        "AnalyzerThread"
+      ],
+      "lineno": 3457,
+      "end_lineno": 4587,
+      "ast_sha256": "af588073a066f0bf1075c9a5bf01a41a61c59d668bf88f74a681733b3fed9623"
+    },
+    {
+      "index": 252,
+      "kind": "Assign",
+      "names": [
+        "_OPENING_PREFIXES"
+      ],
+      "lineno": 4592,
+      "end_lineno": 4613,
+      "ast_sha256": "62f4ac18ae6e726683f09a8f74b8c5c16269c5a935c2597f3e31379a100b65e0"
+    },
+    {
+      "index": 253,
+      "kind": "FunctionDef",
+      "names": [
+        "identify_opening"
+      ],
+      "lineno": 4615,
+      "end_lineno": 4621,
+      "ast_sha256": "fd8ae886b010c66c854c42abc6f45d7dc7b38a8aaa4dddd3c6d62ea8eaa7c13a"
+    },
+    {
+      "index": 254,
+      "kind": "ClassDef",
+      "names": [
+        "LoggedMove"
+      ],
+      "lineno": 4627,
+      "end_lineno": 4637,
+      "ast_sha256": "ffcaf9007675b0363be6103f3ff4c18ea2c66818203993e7ef9793fd27143f04"
+    },
+    {
+      "index": 255,
+      "kind": "ClassDef",
+      "names": [
+        "Segment"
+      ],
+      "lineno": 4641,
+      "end_lineno": 4645,
+      "ast_sha256": "e7adbf0fcb95a6bbf911f24827aed559862e68a637cc6aafe501a37e07d49fb4"
+    },
+    {
+      "index": 256,
+      "kind": "ClassDef",
+      "names": [
+        "GameLogger"
+      ],
+      "lineno": 4648,
+      "end_lineno": 4884,
+      "ast_sha256": "ed1fbef67fce06fb80e7dd6badc8d8c2e4a31c64c31011db385012e88016cd06"
+    },
+    {
+      "index": 257,
+      "kind": "ClassDef",
+      "names": [
+        "BoardOverlay"
+      ],
+      "lineno": 4890,
+      "end_lineno": 4976,
+      "ast_sha256": "e2d8b43faa3c8cd0ba4f066f823588c756594b3a0c8db9eebed5a68145a7f6cf"
+    },
+    {
+      "index": 258,
+      "kind": "ClassDef",
+      "names": [
+        "HoverBlurOverlay"
+      ],
+      "lineno": 4979,
+      "end_lineno": 5078,
+      "ast_sha256": "e3c2515f84be8b2c52548b2e8b22c7feff104777c613415157e8fa091e8171cb"
+    },
+    {
+      "index": 259,
+      "kind": "ClassDef",
+      "names": [
+        "ArrowOverlay"
+      ],
+      "lineno": 5081,
+      "end_lineno": 5212,
+      "ast_sha256": "52cd2ac54e20d4bf2130835a0fb2d613f5c0ae97b7c8f8135485c2ea6920d0c3"
+    },
+    {
+      "index": 260,
+      "kind": "ClassDef",
+      "names": [
+        "HoverArrowOverlay"
+      ],
+      "lineno": 5215,
+      "end_lineno": 5290,
+      "ast_sha256": "6411939eb464f4971e35a6bce7cd11ae1ee18b6efe9ee028c08a3c981b044997"
+    },
+    {
+      "index": 261,
+      "kind": "ClassDef",
+      "names": [
+        "ScanOverlay"
+      ],
+      "lineno": 5293,
+      "end_lineno": 5627,
+      "ast_sha256": "95a8c20ddb0b93906ebb338ba4be776354f09c8b9a94b5136f1ec0eceb3deda8"
+    },
+    {
+      "index": 262,
+      "kind": "ClassDef",
+      "names": [
+        "DebugOverlay"
+      ],
+      "lineno": 5630,
+      "end_lineno": 5698,
+      "ast_sha256": "fe02cae41500c64b4eea51b28aa76f27b55080e1e13e0bdfea2592906dcd118e"
+    },
+    {
+      "index": 263,
+      "kind": "ClassDef",
+      "names": [
+        "DebugHud"
+      ],
+      "lineno": 5701,
+      "end_lineno": 5765,
+      "ast_sha256": "bb7ff8b7f0a5e2c5793933f340e5e391ae79eb5047bcae1ea64287847b6b4b0a"
+    },
+    {
+      "index": 264,
+      "kind": "FunctionDef",
+      "names": [
+        "_btn"
+      ],
+      "lineno": 5771,
+      "end_lineno": 5797,
+      "ast_sha256": "58636d613ebf42f65ceff534c82c6be5a40f2e51cb39064d3959cb75b910ca8c"
+    },
+    {
+      "index": 265,
+      "kind": "FunctionDef",
+      "names": [
+        "_lbl"
+      ],
+      "lineno": 5800,
+      "end_lineno": 5804,
+      "ast_sha256": "d7b33525ecb978a8a179fc94b652bc0b8ff70550bb63b37f2d6f5d862e8dcd18"
+    },
+    {
+      "index": 266,
+      "kind": "ClassDef",
+      "names": [
+        "StatusPill"
+      ],
+      "lineno": 5807,
+      "end_lineno": 5870,
+      "ast_sha256": "dc678d3bf8004266b9c32ae15cdc2530923dc458cd7a5cbfb48e5374bc306b2c"
+    },
+    {
+      "index": 267,
+      "kind": "FunctionDef",
+      "names": [
+        "eval_bar_side"
+      ],
+      "lineno": 5873,
+      "end_lineno": 5877,
+      "ast_sha256": "baf9d001e35caa02e71fda6225d19c5671870c3bcbc402d8b65c692ac3d227d8"
+    },
+    {
+      "index": 268,
+      "kind": "FunctionDef",
+      "names": [
+        "eval_bar_rect"
+      ],
+      "lineno": 5880,
+      "end_lineno": 5886,
+      "ast_sha256": "ff9c0ca047bf8500406ba10f7f90f27f51431226f9b1ea830c3a165dc05ac5ca"
+    },
+    {
+      "index": 269,
+      "kind": "ClassDef",
+      "names": [
+        "Spring"
+      ],
+      "lineno": 5889,
+      "end_lineno": 5920,
+      "ast_sha256": "ff2ca1c81d499e93e7f0caccbd98775cd909e50567a30eaf4d7e7f13276456cd"
+    },
+    {
+      "index": 270,
+      "kind": "FunctionDef",
+      "names": [
+        "_apply_stale_overlay"
+      ],
+      "lineno": 5923,
+      "end_lineno": 5934,
+      "ast_sha256": "18bb5b3787226be030ebd7296cedde6f3642a73752b01be6de28c8be6a9cb667"
+    },
+    {
+      "index": 271,
+      "kind": "ClassDef",
+      "names": [
+        "EvalBar"
+      ],
+      "lineno": 5937,
+      "end_lineno": 6189,
+      "ast_sha256": "680ab30a83badb213106806d623b5c6af8d51d350d55aa33ca2d83967d0d422d"
+    },
+    {
+      "index": 272,
+      "kind": "ClassDef",
+      "names": [
+        "Toast"
+      ],
+      "lineno": 6192,
+      "end_lineno": 6240,
+      "ast_sha256": "4e8e014f1b6e2fb345c6a9adfb0ebe70e90f7deeec3673aa1b53821ef55e952b"
+    },
+    {
+      "index": 273,
+      "kind": "ClassDef",
+      "names": [
+        "Spinner"
+      ],
+      "lineno": 6243,
+      "end_lineno": 6297,
+      "ast_sha256": "07346709f6631342462b4d5cf37b2844f94c439f91a50a9ad88c79ff9df31202"
+    },
+    {
+      "index": 274,
+      "kind": "Assign",
+      "names": [
+        "FIG_WHITE"
+      ],
+      "lineno": 6301,
+      "end_lineno": 6301,
+      "ast_sha256": "3fb7c620e8b7ae08a55001d5e521c995232ede9db73a75a0a2d8a527d5074d70"
+    },
+    {
+      "index": 275,
+      "kind": "Assign",
+      "names": [
+        "FIG_BLACK"
+      ],
+      "lineno": 6302,
+      "end_lineno": 6302,
+      "ast_sha256": "e4cfe69054d23fc819412c3361e6ee8869c8f9271ec8d6df20de698f3d18b1ee"
+    },
+    {
+      "index": 276,
+      "kind": "Assign",
+      "names": [
+        "FIG_CHARS"
+      ],
+      "lineno": 6303,
+      "end_lineno": 6303,
+      "ast_sha256": "1cfe1c8ba128940de2c1aaa5004c7f3cba4221e3c0cacb9793441fc7198cb98c"
+    },
+    {
+      "index": 277,
+      "kind": "Assign",
+      "names": [
+        "FIG_FONT"
+      ],
+      "lineno": 6304,
+      "end_lineno": 6304,
+      "ast_sha256": "6df5b702cace2ce88d01a514f30ca9efd3f768f17fa43e376816b1528b444536"
+    },
+    {
+      "index": 278,
+      "kind": "FunctionDef",
+      "names": [
+        "san_to_unicode"
+      ],
+      "lineno": 6307,
+      "end_lineno": 6318,
+      "ast_sha256": "947f0c8d636de693fa261367f191a3f41b8cd8c0716e9e603064437aec29e343"
+    },
+    {
+      "index": 279,
+      "kind": "FunctionDef",
+      "names": [
+        "score_box_text"
+      ],
+      "lineno": 6321,
+      "end_lineno": 6336,
+      "ast_sha256": "3c4b7d5f734c4d7954a8599b8e444bc7d6d1aabfc8656257a82895d8a896a277"
+    },
+    {
+      "index": 280,
+      "kind": "FunctionDef",
+      "names": [
+        "build_pv_tokens"
+      ],
+      "lineno": 6339,
+      "end_lineno": 6360,
+      "ast_sha256": "9ce46d78b590afcb110be8c536c4955269fed5ebbb28dde5dc66fb4da78515c3"
+    },
+    {
+      "index": 281,
+      "kind": "FunctionDef",
+      "names": [
+        "build_pv_text"
+      ],
+      "lineno": 6363,
+      "end_lineno": 6368,
+      "ast_sha256": "56ffd1a751740d875a10a51b71a7961dea995dde6c0ed93ccdf63f3f35bd6ff1"
+    },
+    {
+      "index": 282,
+      "kind": "FunctionDef",
+      "names": [
+        "_run_split"
+      ],
+      "lineno": 6371,
+      "end_lineno": 6379,
+      "ast_sha256": "a0532eeed206bf29aaa52750a9a1fc864df24b2604b446bb790c5c818e49dc77"
+    },
+    {
+      "index": 283,
+      "kind": "FunctionDef",
+      "names": [
+        "chess_text_width"
+      ],
+      "lineno": 6382,
+      "end_lineno": 6384,
+      "ast_sha256": "758f1d826959c9b257e14a7f140e9be09531f098706e274b574f1fdbbe5b48a4"
+    },
+    {
+      "index": 284,
+      "kind": "FunctionDef",
+      "names": [
+        "draw_chess_text"
+      ],
+      "lineno": 6387,
+      "end_lineno": 6395,
+      "ast_sha256": "fcaadecb180328691ce7caf1b9ba60156ef037d8e6df7a95e6f407ad388514cf"
+    },
+    {
+      "index": 285,
+      "kind": "ClassDef",
+      "names": [
+        "LoadingDots"
+      ],
+      "lineno": 6398,
+      "end_lineno": 6464,
+      "ast_sha256": "5ce0f6b798fe3cc5a1310324273c2c469810ee6d37c36bd2659e36643c9feb37"
+    },
+    {
+      "index": 286,
+      "kind": "ClassDef",
+      "names": [
+        "ClassBadge"
+      ],
+      "lineno": 6467,
+      "end_lineno": 6604,
+      "ast_sha256": "395f4719e15d7f5287a1eac3a3be83cc9db18e8344b38629fa5ba923105d8417"
+    },
+    {
+      "index": 287,
+      "kind": "FunctionDef",
+      "names": [
+        "material_anim_state"
+      ],
+      "lineno": 6607,
+      "end_lineno": 6623,
+      "ast_sha256": "a7a430d8d79f475c2d5517457af39c9097562ef9855e40467aef31542e49dc76"
+    },
+    {
+      "index": 288,
+      "kind": "ClassDef",
+      "names": [
+        "MaterialBar"
+      ],
+      "lineno": 6626,
+      "end_lineno": 6836,
+      "ast_sha256": "19dc92096e9171faca17034b65e8e9e1120e297dcf35bcac813aefee90f7dce0"
+    },
+    {
+      "index": 289,
+      "kind": "ClassDef",
+      "names": [
+        "ElidedLabel"
+      ],
+      "lineno": 6839,
+      "end_lineno": 6867,
+      "ast_sha256": "cf48eb74a9639c81c06dbc0f92052ae63963d24199cccea29afaf957bdfca8dd"
+    },
+    {
+      "index": 290,
+      "kind": "ClassDef",
+      "names": [
+        "PvLabel"
+      ],
+      "lineno": 6870,
+      "end_lineno": 6956,
+      "ast_sha256": "f78adf04cd0db9610e41e7dcae42ac37a83766cc46dbb37fec43ed13f1330cb4"
+    },
+    {
+      "index": 291,
+      "kind": "ClassDef",
+      "names": [
+        "MoveRow"
+      ],
+      "lineno": 6959,
+      "end_lineno": 7093,
+      "ast_sha256": "3c0f6b1b5984410c2b96330b4da2c160a903946130bfac679a7a6f038c1ad074"
+    },
+    {
+      "index": 292,
+      "kind": "ClassDef",
+      "names": [
+        "MoveList"
+      ],
+      "lineno": 7096,
+      "end_lineno": 7176,
+      "ast_sha256": "64ee18f6880838c4acff1c1b13664363642d5ee122063e76ff596f4dee110641"
+    },
+    {
+      "index": 293,
+      "kind": "ClassDef",
+      "names": [
+        "EngineCard"
+      ],
+      "lineno": 7179,
+      "end_lineno": 7215,
+      "ast_sha256": "5a675ae034e67c322557db6dd27c488dc8878f5b4adb9d5d1b656c9d86e2a2ba"
+    },
+    {
+      "index": 294,
+      "kind": "ClassDef",
+      "names": [
+        "PositionInfo"
+      ],
+      "lineno": 7218,
+      "end_lineno": 7270,
+      "ast_sha256": "16631532c518055bb4d861b28649fa7c6dd79af2fad827550d2b1011bfa9f048"
+    },
+    {
+      "index": 295,
+      "kind": "ClassDef",
+      "names": [
+        "TitleBar"
+      ],
+      "lineno": 7273,
+      "end_lineno": 7324,
+      "ast_sha256": "d5651f50bb3de224048e8c814a7faa5b258420ca7593dceb5ccee537215322be"
+    },
+    {
+      "index": 296,
+      "kind": "ClassDef",
+      "names": [
+        "PositionViewer"
+      ],
+      "lineno": 7330,
+      "end_lineno": 7399,
+      "ast_sha256": "bac37a72e2a6ea9fdfac080110a0e2ea3bfebf07af6f963b4664099af2970f81"
+    },
+    {
+      "index": 297,
+      "kind": "Assign",
+      "names": [
+        "DIALOG_QSS"
+      ],
+      "lineno": 7405,
+      "end_lineno": 7425,
+      "ast_sha256": "ec660080ec140f579fd48ca97c38a6f68f128612da6fcfb63caabfe9c54deaff"
+    },
+    {
+      "index": 298,
+      "kind": "ClassDef",
+      "names": [
+        "SettingsDialog"
+      ],
+      "lineno": 7428,
+      "end_lineno": 7745,
+      "ast_sha256": "4ca72fbf1804615ede30bc2434104f2991f53bb30986b962b6e0b29be717b48f"
+    },
+    {
+      "index": 299,
+      "kind": "ClassDef",
+      "names": [
+        "ControlPanel"
+      ],
+      "lineno": 7751,
+      "end_lineno": 9416,
+      "ast_sha256": "5f014fdcb5a53f2f53a7f394c5c8bd858c22c4475334702be61733ce2ce7024e"
+    },
+    {
+      "index": 300,
+      "kind": "FunctionDef",
+      "names": [
+        "_synthetic_board"
+      ],
+      "lineno": 9422,
+      "end_lineno": 9447,
+      "ast_sha256": "51ab0c24ec4b6962237c3fcbbb526a60844374a109eca2845c6ba8fe9bb9f19e"
+    },
+    {
+      "index": 301,
+      "kind": "FunctionDef",
+      "names": [
+        "run_self_checks"
+      ],
+      "lineno": 9450,
+      "end_lineno": 9761,
+      "ast_sha256": "0fc34d28fedc85e1d1788666ce12fb3264c9abd8a22760917da1aea8ead180b5"
+    },
+    {
+      "index": 302,
+      "kind": "If",
+      "names": [
+        "<If>"
+      ],
+      "lineno": 9767,
+      "end_lineno": 9803,
+      "ast_sha256": "fdfdf5c50468b11eeafed542ae4e269fbf2c35ff8f606d88d6a8b201a9d8a447"
+    }
+  ]
+}

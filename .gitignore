@@ -1,0 +1,15 @@
+__pycache__/
+*.pyc
+*.exe
+*.nnue
+*.onnx
+*.pt
+sessions/
+diagnostics/
+.env
+.vscode/
+*.zip
+*token*
+*secret*
+*password*
+*api_key*

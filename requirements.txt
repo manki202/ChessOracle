@@ -1,0 +1,6 @@
+PyQt5==5.15.11
+python-chess==1.999
+numpy==2.5.2
+opencv-python-headless==5.0.0.93
+mss==10.2.0
+pillow==12.3.0
