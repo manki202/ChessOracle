@@ -341,7 +341,7 @@ class SettingsDialog(QDialog):
         row.addWidget(b_logs)
         lay.addLayout(row)
         self.chk_debug  = QCheckBox("Debug mode  (Ctrl+D)")
-        self.chk_dframe = QCheckBox("Save debug frames (last 50, in %APPDATA%\\ChessCoach\\debug)")
+        self.chk_dframe = QCheckBox("Save debug frames (last 50, in %APPDATA%\\ChessOracle\\debug)")
         lay.addWidget(self.chk_debug)
         lay.addWidget(self.chk_dframe)
 

@@ -243,7 +243,7 @@ def download_stockfish(progress_cb=None, cancel=None, skip_tag: str = "") -> Tup
     -> (ok, message, tag, destination). `skip_tag` equal to the latest tag = already up to date (ok, no path)."""
     def cancelled() -> bool:
         return bool(cancel is not None and cancel.is_set())
-    req = urllib.request.Request(SF_REPO_API, headers={"User-Agent": "ChessCoach/2.6.0",
+    req = urllib.request.Request(SF_REPO_API, headers={"User-Agent": "ChessOracle/2.7.5",
                                                        "Accept": "application/vnd.github+json"})
     with urllib.request.urlopen(req, timeout=20) as response:
         release = json.loads(response.read().decode("utf-8"))
@@ -259,7 +259,7 @@ def download_stockfish(progress_cb=None, cancel=None, skip_tag: str = "") -> Tup
     if not url:
         return False, "No Windows universal asset in the latest release.", tag, ""
     buf = io.BytesIO()
-    with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "ChessCoach/2.6.0"}),
+    with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "ChessOracle/2.7.5"}),
                                 timeout=60) as response:
         total = int(response.headers.get("Content-Length") or 0)
         got = 0

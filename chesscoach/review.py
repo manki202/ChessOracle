@@ -41,8 +41,8 @@ def annotated_pgn(logger) -> str:
         game = chess.pgn.Game()
         start = chess.Board(seg.start_fen)
         game.setup(start)
-        game.headers["Event"] = "Chess Coach game"
-        game.headers["Site"] = "Chess Coach"
+        game.headers["Event"] = "ChessOracle game"
+        game.headers["Site"] = "ChessOracle"
         game.headers["Date"] = now.strftime("%Y.%m.%d")
         game.headers["Round"] = "-"
         game.headers["White"] = "?"

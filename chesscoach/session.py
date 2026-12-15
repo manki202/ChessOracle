@@ -510,7 +510,7 @@ def export_diagnostics_bundle(
     """Write a scrubbed diagnostics zip to DATA_DIR/diagnostics/ and return its path."""
     dest_dir = str(output_dir or DIAGNOSTICS_DIR)
     os.makedirs(dest_dir, exist_ok=True)
-    zip_path = os.path.join(dest_dir, f"chesscoach-diag-{datetime.now().strftime('%Y%m%d-%H%M%S')}.zip")
+    zip_path = os.path.join(dest_dir, f"chessoracle-diag-{datetime.now().strftime('%Y%m%d-%H%M%S')}.zip")
 
     qstore = store if store is not None else QSettings(ORG_NAME, APP_NAME)
     log_src = str(log_file or LOG_FILE)
@@ -548,7 +548,7 @@ def export_diagnostics_bundle(
         f"{APP_NAME} {APP_VERSION} Diagnostics Bundle\n"
         "Home directory paths have been replaced with '~'. No engine binaries are included.\n"
         "Files: versions.json, config.json, tracker_state.json, engine_registry.json,\n"
-        "chesscoach.log (last 2000 lines), perf.log, and up to 10 recent recorded frames.\n"
+        "chessoracle.log (last 2000 lines), perf.log, and up to 10 recent recorded frames.\n"
     )
 
     sdir = session_dir or _latest_session_dir()
@@ -562,7 +562,7 @@ def export_diagnostics_bundle(
         zf.writestr("config.json", json.dumps(scrub_home_paths(dict(cfg.v)), indent=2))
         zf.writestr("tracker_state.json", json.dumps(scrub_home_paths(tracker_obj), indent=2))
         zf.writestr("engine_registry.json", json.dumps(scrub_home_paths(registry_obj), indent=2))
-        zf.writestr("chesscoach.log", "\n".join(scrubbed_logs))
+        zf.writestr("chessoracle.log", "\n".join(scrubbed_logs))
         zf.writestr("perf.log", "\n".join(perf_lines))
         for fp in frame_files:
             zf.write(fp, arcname=f"frames/{fp.name}")

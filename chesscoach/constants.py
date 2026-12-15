@@ -6,13 +6,13 @@ from typing import Tuple
 
 
 # ─── Application constants ───────────────────────────────────────────────────
-APP_NAME        = "Chess Coach"
+APP_NAME        = "ChessOracle"
 
 
-APP_VERSION = "2.7.4"
+APP_VERSION = "2.7.5"
 
 
-ORG_NAME        = "ChessCoach"
+ORG_NAME        = "ChessOracle"
 
 
 EMPTY_PLACEMENT = "8/8/8/8/8/8/8/8"
@@ -286,10 +286,10 @@ Point = Tuple[float, float]
 
 
 # ─── Files, logging, engine helpers ──────────────────────────────────────────
-DATA_DIR  = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "ChessCoach")
+DATA_DIR  = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "ChessOracle")
 
 
-LOG_FILE  = os.path.join(DATA_DIR, "chesscoach.log")
+LOG_FILE  = os.path.join(DATA_DIR, "chessoracle.log")
 
 
 GAMES_DIR = os.path.join(DATA_DIR, "games")

@@ -1,1 +1,1 @@
-"""Chess Coach package."""
+"""ChessOracle application package (Python import namespace: chesscoach)."""

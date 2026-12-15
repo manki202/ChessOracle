@@ -1,3 +1,9 @@
+CHANGELOG 2.7.5
+  * REBRAND: the app window, settings identity, data directory, log, diagnostics, and PGN labels
+    are now ChessOracle. Existing ChessCoach settings are copied into the new settings identity.
+    The `chesscoach` Python import namespace remains unchanged for source compatibility.
+  * NOT DONE: historical records in the old data directory are not moved; GUI/board/engine behavior
+    still requires real-world verification.
 CHANGELOG 2.7.4
   * TRAINING MODE: cfg["training_mode"] (Advanced checkbox/Ctrl+Shift+T) hides hints on the user's
     turn until a move is played or Space reveals the lines; peeks and rolling score are persisted.

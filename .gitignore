@@ -9,6 +9,10 @@ diagnostics/
 .env
 .vscode/
 *.zip
+.venv/
+build/
+dist/
+*.spec
 *token*
 *secret*
 *password*

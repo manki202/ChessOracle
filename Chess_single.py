@@ -1,4 +1,4 @@
-"""Chess_single.py — standalone single-file build of Chess Coach."""
+"""Chess_single.py — standalone single-file build of ChessOracle."""
 
 import os
 from typing import Tuple
@@ -114,13 +114,13 @@ from PyQt5.QtGui import QFont
 # Module: chesscoach.constants
 # ═══════════════════════════════════════════════════════════════════════════
 # ─── Application constants ───────────────────────────────────────────────────
-APP_NAME        = "Chess Coach"
+APP_NAME        = "ChessOracle"
 
 
-APP_VERSION = "2.7.4"
+APP_VERSION = "2.7.5"
 
 
-ORG_NAME        = "ChessCoach"
+ORG_NAME        = "ChessOracle"
 
 
 EMPTY_PLACEMENT = "8/8/8/8/8/8/8/8"
@@ -394,10 +394,10 @@ Point = Tuple[float, float]
 
 
 # ─── Files, logging, engine helpers ──────────────────────────────────────────
-DATA_DIR  = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "ChessCoach")
+DATA_DIR  = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "ChessOracle")
 
 
-LOG_FILE  = os.path.join(DATA_DIR, "chesscoach.log")
+LOG_FILE  = os.path.join(DATA_DIR, "chessoracle.log")
 
 
 GAMES_DIR = os.path.join(DATA_DIR, "games")
@@ -529,10 +529,17 @@ SETTING_KEYS = ("engine_name", "engine_registry", "engine_registry_ver", "stockf
 class Config:
     def __init__(self):
         self._s = QSettings(ORG_NAME, APP_NAME)
+        legacy = QSettings("ChessCoach", "Chess Coach")
         self.v = {}
         for k, d in DEFAULTS.items():
             try:
-                self.v[k] = self._s.value(k, d, type=type(d))
+                if self._s.contains(k):
+                    self.v[k] = self._s.value(k, d, type=type(d))
+                elif legacy.contains(k):
+                    self.v[k] = legacy.value(k, d, type=type(d))
+                    self._s.setValue(k, self.v[k])
+                else:
+                    self.v[k] = d
             except Exception:
                 self.v[k] = d
         # v2 migration: "side" used to be forced white/black; it is now Auto by default.
@@ -555,6 +562,7 @@ class Config:
                         str(self.v.get("stockfish_path") or ""), str(self.v.get("maia_path") or ""))
                 except Exception:
                     pass
+                self._s.sync()
                 self["cfg_ver"] = 4
             if version < 5:
                 if self.v.get("force_orientation") not in ("auto", "white_bottom", "black_bottom"):
@@ -597,7 +605,7 @@ class Config:
 cfg = Config()
 
 
-_file_logger = logging.getLogger("chesscoach")
+_file_logger = logging.getLogger("chessoracle")
 
 
 def setup_file_logging():
@@ -1565,7 +1573,7 @@ def download_stockfish(progress_cb=None, cancel=None, skip_tag: str = "") -> Tup
     -> (ok, message, tag, destination). `skip_tag` equal to the latest tag = already up to date (ok, no path)."""
     def cancelled() -> bool:
         return bool(cancel is not None and cancel.is_set())
-    req = urllib.request.Request(SF_REPO_API, headers={"User-Agent": "ChessCoach/2.6.0",
+    req = urllib.request.Request(SF_REPO_API, headers={"User-Agent": "ChessOracle/2.7.5",
                                                        "Accept": "application/vnd.github+json"})
     with urllib.request.urlopen(req, timeout=20) as response:
         release = json.loads(response.read().decode("utf-8"))
@@ -1581,7 +1589,7 @@ def download_stockfish(progress_cb=None, cancel=None, skip_tag: str = "") -> Tup
     if not url:
         return False, "No Windows universal asset in the latest release.", tag, ""
     buf = io.BytesIO()
-    with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "ChessCoach/2.6.0"}),
+    with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "ChessOracle/2.7.5"}),
                                 timeout=60) as response:
         total = int(response.headers.get("Content-Length") or 0)
         got = 0
@@ -4956,8 +4964,8 @@ class GameLogger:
             start = chess.Board(seg.start_fen)
             game = chess.pgn.Game()
             game.setup(start)
-            game.headers["Event"]  = "Chess Coach game"
-            game.headers["Site"]   = "Chess Coach"
+            game.headers["Event"]  = "ChessOracle game"
+            game.headers["Site"]   = "ChessOracle"
             game.headers["Date"]   = now.strftime("%Y.%m.%d")
             game.headers["Round"]  = "-"
             game.headers["White"]  = "?"
@@ -6928,7 +6936,7 @@ class SettingsDialog(QDialog):
         row.addWidget(b_logs)
         lay.addLayout(row)
         self.chk_debug  = QCheckBox("Debug mode  (Ctrl+D)")
-        self.chk_dframe = QCheckBox("Save debug frames (last 50, in %APPDATA%\\ChessCoach\\debug)")
+        self.chk_dframe = QCheckBox("Save debug frames (last 50, in %APPDATA%\\ChessOracle\\debug)")
         lay.addWidget(self.chk_debug)
         lay.addWidget(self.chk_dframe)
 
@@ -8308,8 +8316,8 @@ def annotated_pgn(logger) -> str:
         game = chess.pgn.Game()
         start = chess.Board(seg.start_fen)
         game.setup(start)
-        game.headers["Event"] = "Chess Coach game"
-        game.headers["Site"] = "Chess Coach"
+        game.headers["Event"] = "ChessOracle game"
+        game.headers["Site"] = "ChessOracle"
         game.headers["Date"] = now.strftime("%Y.%m.%d")
         game.headers["Round"] = "-"
         game.headers["White"] = "?"
@@ -8951,7 +8959,7 @@ def export_diagnostics_bundle(
     """Write a scrubbed diagnostics zip to DATA_DIR/diagnostics/ and return its path."""
     dest_dir = str(output_dir or DIAGNOSTICS_DIR)
     os.makedirs(dest_dir, exist_ok=True)
-    zip_path = os.path.join(dest_dir, f"chesscoach-diag-{datetime.now().strftime('%Y%m%d-%H%M%S')}.zip")
+    zip_path = os.path.join(dest_dir, f"chessoracle-diag-{datetime.now().strftime('%Y%m%d-%H%M%S')}.zip")
 
     qstore = store if store is not None else QSettings(ORG_NAME, APP_NAME)
     log_src = str(log_file or LOG_FILE)
@@ -8989,7 +8997,7 @@ def export_diagnostics_bundle(
         f"{APP_NAME} {APP_VERSION} Diagnostics Bundle\n"
         "Home directory paths have been replaced with '~'. No engine binaries are included.\n"
         "Files: versions.json, config.json, tracker_state.json, engine_registry.json,\n"
-        "chesscoach.log (last 2000 lines), perf.log, and up to 10 recent recorded frames.\n"
+        "chessoracle.log (last 2000 lines), perf.log, and up to 10 recent recorded frames.\n"
     )
 
     sdir = session_dir or _latest_session_dir()
@@ -9003,7 +9011,7 @@ def export_diagnostics_bundle(
         zf.writestr("config.json", json.dumps(scrub_home_paths(dict(cfg.v)), indent=2))
         zf.writestr("tracker_state.json", json.dumps(scrub_home_paths(tracker_obj), indent=2))
         zf.writestr("engine_registry.json", json.dumps(scrub_home_paths(registry_obj), indent=2))
-        zf.writestr("chesscoach.log", "\n".join(scrubbed_logs))
+        zf.writestr("chessoracle.log", "\n".join(scrubbed_logs))
         zf.writestr("perf.log", "\n".join(perf_lines))
         for fp in frame_files:
             zf.write(fp, arcname=f"frames/{fp.name}")
@@ -9411,7 +9419,7 @@ class ControlPanel(QMainWindow):
             box = QMessageBox(self)
             box.setIcon(QMessageBox.Information)
             box.setWindowTitle("Before you start")
-            box.setText("Chess Coach is for analysis, practice against bots, and "
+            box.setText("ChessOracle is for analysis, practice against bots, and "
                         "reviewing your own games.")
             box.setInformativeText(
                 "Using engine assistance in rated or human games breaks the fair-play "
@@ -11571,7 +11579,7 @@ def run_self_checks() -> int:
 
     # ── Batch 1.2: diagnostics bundle has expected members & no home paths ────
     with tempfile.TemporaryDirectory() as tmpdir:
-        fake_log = os.path.join(tmpdir, "chesscoach.log")
+        fake_log = os.path.join(tmpdir, "chessoracle.log")
         home_dir = os.path.expanduser("~")
         with open(fake_log, "w", encoding="utf-8") as fh:
             fh.write(f"2026-01-01 00:00:00  started in {home_dir}\\Desktop\n")
@@ -11584,7 +11592,7 @@ def run_self_checks() -> int:
         with zipfile.ZipFile(zpath, "r") as zf:
             names_z = set(zf.namelist())
             needed_z = {"README.txt", "versions.json", "config.json", "tracker_state.json",
-                        "engine_registry.json", "chesscoach.log", "perf.log"}
+                        "engine_registry.json", "chessoracle.log", "perf.log"}
             no_home = True
             if home_dir and len(home_dir) > 2:
                 for zn in needed_z:

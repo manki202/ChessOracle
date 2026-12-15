@@ -427,7 +427,7 @@ def run_self_checks() -> int:
 
     # ── Batch 1.2: diagnostics bundle has expected members & no home paths ────
     with tempfile.TemporaryDirectory() as tmpdir:
-        fake_log = os.path.join(tmpdir, "chesscoach.log")
+        fake_log = os.path.join(tmpdir, "chessoracle.log")
         home_dir = os.path.expanduser("~")
         with open(fake_log, "w", encoding="utf-8") as fh:
             fh.write(f"2026-01-01 00:00:00  started in {home_dir}\\Desktop\n")
@@ -440,7 +440,7 @@ def run_self_checks() -> int:
         with zipfile.ZipFile(zpath, "r") as zf:
             names_z = set(zf.namelist())
             needed_z = {"README.txt", "versions.json", "config.json", "tracker_state.json",
-                        "engine_registry.json", "chesscoach.log", "perf.log"}
+                        "engine_registry.json", "chessoracle.log", "perf.log"}
             no_home = True
             if home_dir and len(home_dir) > 2:
                 for zn in needed_z:

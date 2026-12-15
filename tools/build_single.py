@@ -88,7 +88,7 @@ def main() -> int:
     )
 
     out_parts = [
-        '"""Chess_single.py — standalone single-file build of Chess Coach."""\n',
+        '"""Chess_single.py — standalone single-file build of ChessOracle."""\n',
         "\n".join(ext_imports),
         "\n\n",
         "\n\n\n".join(body_sections),

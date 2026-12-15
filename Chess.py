@@ -1,4 +1,4 @@
-"""Thin launcher for Chess Coach."""
+"""Thin launcher for ChessOracle."""
 
 import os
 import sys

@@ -97,10 +97,17 @@ SETTING_KEYS = ("engine_name", "engine_registry", "engine_registry_ver", "stockf
 class Config:
     def __init__(self):
         self._s = QSettings(ORG_NAME, APP_NAME)
+        legacy = QSettings("ChessCoach", "Chess Coach")
         self.v = {}
         for k, d in DEFAULTS.items():
             try:
-                self.v[k] = self._s.value(k, d, type=type(d))
+                if self._s.contains(k):
+                    self.v[k] = self._s.value(k, d, type=type(d))
+                elif legacy.contains(k):
+                    self.v[k] = legacy.value(k, d, type=type(d))
+                    self._s.setValue(k, self.v[k])
+                else:
+                    self.v[k] = d
             except Exception:
                 self.v[k] = d
         # v2 migration: "side" used to be forced white/black; it is now Auto by default.
@@ -123,6 +130,7 @@ class Config:
                         str(self.v.get("stockfish_path") or ""), str(self.v.get("maia_path") or ""))
                 except Exception:
                     pass
+                self._s.sync()
                 self["cfg_ver"] = 4
             if version < 5:
                 if self.v.get("force_orientation") not in ("auto", "white_bottom", "black_bottom"):
@@ -165,7 +173,7 @@ class Config:
 cfg = Config()
 
 
-_file_logger = logging.getLogger("chesscoach")
+_file_logger = logging.getLogger("chessoracle")
 
 
 def setup_file_logging():

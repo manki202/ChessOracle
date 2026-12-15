@@ -206,7 +206,7 @@ class ControlPanel(QMainWindow):
             box = QMessageBox(self)
             box.setIcon(QMessageBox.Information)
             box.setWindowTitle("Before you start")
-            box.setText("Chess Coach is for analysis, practice against bots, and "
+            box.setText("ChessOracle is for analysis, practice against bots, and "
                         "reviewing your own games.")
             box.setInformativeText(
                 "Using engine assistance in rated or human games breaks the fair-play "
