@@ -61,9 +61,48 @@ def eval_bar_fraction(cp) -> float:
     return round(max(0.0, min(1.0, f)), 10)
 
 
+def expected_points(cp: Optional[float], mate_in: Optional[int] = None,
+                    perspective: bool = chess.WHITE) -> float:
+    """ChessOracle EP convention: result is in [0,1] for `perspective`."""
+    if mate_in is not None:
+        ep = 1.0 if mate_in > 0 else 0.0
+        return ep if perspective == chess.WHITE else 1.0 - ep
+    if cp is None:
+        return 0.5
+    cp = max(-10000.0, min(10000.0, float(cp)))
+    if perspective == chess.BLACK:
+        cp = -cp
+    return 1.0 / (1.0 + math.exp(-0.00368208 * cp))
+
+
 def move_accuracy(win_before: float, win_after: float) -> float:
-    a = 103.1668 * math.exp(-0.04354 * (win_before - win_after)) - 3.1669
-    return max(0.0, min(100.0, a))
+    """Chess.com-compatible accuracy curve; inputs may be EP loss or legacy win-% values."""
+    if 0.0 <= win_before <= 1.0 and 0.0 <= win_after <= 1.0:
+        loss = max(0.0, win_before - win_after)
+        loss_pct = 100.0 * loss
+    else:
+        loss_pct = max(0.0, float(win_before) - float(win_after))
+    if loss_pct <= 0.0:
+        return 100.0
+    acc = 103.1668 * math.exp(-0.04354 * loss_pct) - 3.1669
+    return max(0.0, min(100.0, acc))
+
+
+def weighted_accuracy(values: Sequence[float]) -> Optional[float]:
+    """Volatility-weighted mean, plus arithmetic/harmonic blend for stable game summaries."""
+    xs = [float(v) for v in values if v is not None]
+    if not xs:
+        return None
+    if len(xs) == 1:
+        return max(0.0, min(100.0, xs[0]))
+    mean = sum(xs) / len(xs)
+    variance = sum((x - mean) * (x - mean) for x in xs) / len(xs)
+    volatility = min(20.0, math.sqrt(variance) / 10.0)
+    weighted = sum(v * (1.0 + (100.0 - v) / 100.0) for v in xs) / sum(
+        1.0 + (100.0 - v) / 100.0 for v in xs)
+    harmonic = len(xs) / sum(1.0 / max(0.01, v) for v in xs)
+    blend = (0.55 * mean + 0.25 * weighted + 0.20 * harmonic)
+    return max(0.0, min(100.0, blend * (1.0 - min(0.08, volatility * 0.01))))
 
 
 _PIECE_VAL = {chess.PAWN: 1, chess.KNIGHT: 3, chess.BISHOP: 3, chess.ROOK: 5, chess.QUEEN: 9, chess.KING: 100}
@@ -113,7 +152,8 @@ def is_book_line(ucis: Sequence[str]) -> bool:
 
 
 def classify_move_ex(loss: float, is_best: bool, *, sacrifice: bool = False, wb: float = 50.0,
-                     wa: float = 50.0, gap: Optional[float] = None, book: bool = False) -> str:
+                     wa: float = 50.0, gap: Optional[float] = None, book: bool = False,
+                     forced: bool = False, miss: bool = False, ep_loss: Optional[float] = None) -> str:
     """loss / wb / wa / gap are win-% points from the mover's point of view.
     book       -> a known opening move
     brilliant  -> (near-)best move that sacrifices material, mover is not already winning big and
@@ -121,6 +161,8 @@ def classify_move_ex(loss: float, is_best: bool, *, sacrifice: bool = False, wb:
     great      -> the best move when the next-best candidate is clearly worse (gap) and the game
                   was still undecided
     otherwise the usual best / excellent / good / inaccuracy / mistake / blunder by win-% loss."""
+    if forced:
+        return "forced"
     if book:
         return "book"
     if is_best or loss <= 0.4:
@@ -128,6 +170,9 @@ def classify_move_ex(loss: float, is_best: bool, *, sacrifice: bool = False, wb:
             return "brilliant"
         if gap is not None and gap >= 15.0 and wb <= 90.0:
             return "great"
+    if miss:
+        return "miss"
+    if is_best or loss <= 0.4:
         return "best"
     return classify_move(loss, False)
 
@@ -144,6 +189,20 @@ def classify_move(loss: float, is_best: bool) -> str:
     if loss < 20.0:
         return "mistake"
     return "blunder"
+
+
+def game_phase(board: chess.Board, ply: int = 0) -> str:
+    """Material-aware phase label used for Opening/Middlegame/Endgame accuracy."""
+    if board is None:
+        return "opening"
+    occupied = board.occupied_co[chess.WHITE] | board.occupied_co[chess.BLACK]
+    piece_count = chess.popcount(occupied)
+    queens = len(board.pieces(chess.QUEEN, chess.WHITE)) + len(board.pieces(chess.QUEEN, chess.BLACK))
+    if piece_count >= 14 and queens >= 1:
+        return "opening" if ply <= 12 else "middlegame"
+    if piece_count <= 10 or (piece_count <= 12 and queens == 0):
+        return "endgame"
+    return "middlegame"
 
 
 # ═══════════════════════════════════════════════════════════════════════════════

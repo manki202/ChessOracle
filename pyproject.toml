@@ -1,12 +1,13 @@
 [project]
 name = "chessoracle"
-version = "2.7.8"
+version = "2.7.9"
 description = "ChessOracle chess analysis overlay (PyQt5 + python-chess + OpenCV/mss + Stockfish/Maia)"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
+license = "GPL-3.0-only"
 
 [tool.ruff]
 line-length = 140
-target-version = "py310"
+target-version = "py311"
 
 [tool.ruff.lint]
 select = ["F821", "E9"]

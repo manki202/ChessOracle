@@ -25,11 +25,12 @@ from .constants import (
 from .config import cfg, EngineSpec, EngineRegistry
 from .chesslogic import (
     win_pct, eval_bar_fraction, move_accuracy, find_transition, describe_gap, TrackerStore,
-    TurnTracker, hanging_piece_squares, immediate_capture_squares, opening_leave_status
+    TurnTracker, hanging_piece_squares, immediate_capture_squares, opening_leave_status,
+    expected_points, weighted_accuracy, game_phase, classify_move_ex
 )
 from .vision import (
     make_geometry, rect_for_overlay, snap_board_edges, settle_pixels, BoardDetector,
-    estimate_orientation, MoveGate
+    estimate_orientation, MoveGate, get_predictor
 )
 from .engine import tier_limits, Job, analysis_cache_key, EngineWorker
 from .analyzer import (
@@ -90,10 +91,31 @@ def run_self_checks() -> int:
     for stability_name, stability_ok, _detail in stability_checks():
         check(stability_name, stability_ok)
 
+    try:
+        prediction = get_predictor().predict(np.zeros((512, 512, 3), dtype=np.uint8))
+        vision_ok = bool(prediction.fen) and len(prediction.squares) == 64
+    except Exception as exc:
+        vision_ok = False
+        vision_error = f" ({type(exc).__name__}: {exc})"
+    else:
+        vision_error = ""
+    check(f"vision model initializes and predicts a board{vision_error}", vision_ok)
+
     # accuracy maths
     check("winPct(0) == 50", abs(win_pct(0) - 50.0) < 1e-9)
     check("moveAcc(no loss) ~ 100", move_accuracy(50, 50) > 99.9)
     check("moveAcc clamps to [0,100]", 0.0 <= move_accuracy(90, 5) <= 100.0 and move_accuracy(5, 95) == 100.0)
+    check("EP logistic center and bounds", abs(expected_points(0.0) - 0.5) < 1e-9
+          and 0.0 <= expected_points(-1000.0) <= 0.5
+          and 0.5 <= expected_points(1000.0) <= 1.0)
+    check("EP accuracy classifier thresholds",
+          classify_move_ex(0.4, True, wb=50.0, wa=50.0) == "best"
+          and classify_move_ex(6.0, False, wb=70.0, wa=64.0) == "inaccuracy"
+          and classify_move_ex(21.0, False, wb=70.0, wa=49.0) == "blunder")
+    check("weighted accuracy and phase",
+          weighted_accuracy([100.0, 80.0, 60.0]) is not None
+          and game_phase(chess.Board(), 4) == "opening"
+          and game_phase(chess.Board.empty(), 40) == "endgame")
 
     # turn inference: e2e4 -> Black to move, no forcing
     tr = TurnTracker()
@@ -642,7 +664,10 @@ def run_self_checks() -> int:
             cfg.v["auto_declare_mate"] = old_auto_mate
 
     # ── Eval panel gate: jittery progressive results should touch the bar sparingly ──
-    from .panel import ControlPanel
+    try:
+        from .panel import ControlPanel
+    except ImportError:
+        ControlPanel = globals()["ControlPanel"]
     old_eval_smoothing = cfg.v.get("eval_smoothing")
     cfg.v["eval_smoothing"] = True
     try:
@@ -670,7 +695,10 @@ def run_self_checks() -> int:
             cfg.v["eval_smoothing"] = old_eval_smoothing
 
     # ── First-run Stockfish download activates only when no engine is running ──
-    from . import panel as panel_module
+    try:
+        from . import panel as panel_module
+    except ImportError:
+        panel_module = SimpleNamespace(**globals())
 
     class _EngineConfig:
         def __init__(self, path, mode="stockfish"):
@@ -690,9 +718,13 @@ def run_self_checks() -> int:
         def show_toast(self, message): self.toasts.append(message)
 
     previous_panel_cfg = panel_module.cfg
+    standalone_panel_cfg = (panel_module is not globals().get("__this_panel_module__", None)
+                            and panel_module.__class__.__name__ == "SimpleNamespace")
     try:
         download_path = os.path.join(SF_DOWNLOAD_DIR, "stockfish.exe")
         panel_module.cfg = _EngineConfig("")
+        if standalone_panel_cfg:
+            globals()["cfg"] = panel_module.cfg
         first_run_panel = _StockfishUpdatePanel()
         ControlPanel._on_stockfish_updated(first_run_panel, download_path)
         activated = (first_run_panel.reload_count == 1
@@ -700,18 +732,24 @@ def run_self_checks() -> int:
                      and first_run_panel.toasts == ["Stockfish installed and ready."])
 
         panel_module.cfg = _EngineConfig(os.path.join(SF_DOWNLOAD_DIR, "stockfish.exe"))
+        if standalone_panel_cfg:
+            globals()["cfg"] = panel_module.cfg
         active_engine = object()
         running_panel = _StockfishUpdatePanel(active_engine)
         ControlPanel._on_stockfish_updated(running_panel, download_path)
         preserved = running_panel.engine is active_engine and running_panel.reload_count == 0
 
         panel_module.cfg = _EngineConfig("C:\\custom\\stockfish.exe")
+        if standalone_panel_cfg:
+            globals()["cfg"] = panel_module.cfg
         custom_panel = _StockfishUpdatePanel()
         ControlPanel._on_stockfish_updated(custom_panel, download_path)
         custom_preserved = (panel_module.cfg["stockfish_path"] == "C:\\custom\\stockfish.exe"
                             and custom_panel.reload_count == 0)
     finally:
         panel_module.cfg = previous_panel_cfg
+        if standalone_panel_cfg:
+            globals()["cfg"] = previous_panel_cfg
     check("first_run_engine: downloaded Stockfish activates if missing, preserves running/custom engines",
           activated and preserved and custom_preserved)
 

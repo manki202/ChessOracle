@@ -27,6 +27,7 @@ from .stability import DelayedFlag
 from .config import cfg
 from .chesslogic import eval_bar_fraction
 from .vision import snap_rect_to_capture_grid
+from .animator import spring
 
 
 
@@ -84,9 +85,9 @@ def make_app_icon():
 def badge_icon(kind: str) -> str:
     """Text fallback/icon name shared by the review dialog and move badges."""
     icons = {
-        "brilliant": "!!", "great": "!", "best": "✓", "excellent": "+",
+        "forced": "□", "brilliant": "!!", "great": "!", "best": "✓", "excellent": "+",
         "good": "OK", "book": "B", "inaccuracy": "?!", "mistake": "?",
-        "blunder": "??",
+        "miss": "✗", "blunder": "??",
     }
     return icons.get(str(kind).lower(), str(kind or ""))
 
@@ -484,6 +485,7 @@ class EvalBar(QWidget):
             at_bottom = (white_wins == white_bottom)              # leader's end of the bar
             font = QFont("Segoe UI")
             font.setBold(True)
+            font.setStyleHint(QFont.TypeWriter)
             other = self._other_text()
             for px in (12, 11, 10, 9, 8, 7):
                 font.setPixelSize(px)
@@ -795,8 +797,9 @@ class ClassBadge(QWidget):
     no timer runs while idle and the text itself never moves or fades (no blur)."""
     ICON   = 14
     HEIGHT = 20
-    POP_MS = 200
-    SYMBOLS = {"brilliant": "!!", "great": "!", "inaccuracy": "?!", "mistake": "?", "blunder": "??"}
+    POP_MS = 280
+    SYMBOLS = {"forced": "□", "brilliant": "!!", "great": "!", "inaccuracy": "?!",
+               "miss": "✗", "mistake": "?", "blunder": "??"}
     # best = star, excellent = check mark, good = dot, book = open book
     INK = QColor("#1B1A18")
 

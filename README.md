@@ -14,17 +14,13 @@ The Python source package currently uses the `chesscoach` import directory for c
 
 ## Install
 
-Python 3.10 or later is required. Install the runtime dependencies with:
-
-```powershell
-pip install PyQt5 python-chess numpy opencv-python mss
-```
-
-Or install the versions recorded from the release build environment:
+Python 3.11 or later is required. Install the runtime dependencies with:
 
 ```powershell
 pip install -r requirements.txt
 ```
+
+The requirements include `chessvision`, which provides the board-piece recognition model.
 
 ## Run
 
@@ -46,7 +42,7 @@ python Chess.py --replay <session_dir>
 
 ## Engines and optional data
 
-ChessOracle supports UCI engines, including Stockfish and Maia. Download or register an engine through the in-app engine menu; engine binaries and neural-network model files are not shipped here. Syzygy tablebase files are optional and must be provided separately through the app settings.
+ChessOracle supports UCI engines, including Stockfish and Maia. Download or register an engine through the in-app engine menu; engine binaries and Maia network files are not shipped here. The board-recognition model from `chessvision` is included with the Windows build. Syzygy tablebase files are optional and must be provided separately through the app settings.
 
 On Windows, the installer displays a fair-play acknowledgment before setup. On first launch, ChessOracle searches for an existing Stockfish engine and downloads the official Windows build if none is configured. Maia is optional and can be installed from the app. Neither engine binaries nor model files are bundled in the installer.
 
@@ -57,3 +53,5 @@ On Windows, the installer displays a fair-play acknowledgment before setup. On f
 3. Stage explicit project paths, commit with the release version, push `main`, and push the matching version tag.
 4. Ensure Inno Setup 6 is installed (`winget install --id JRSoftware.InnoSetup --exact --scope user` if needed). Run `powershell -ExecutionPolicy Bypass -File tools\build_windows_release.ps1` to build the one-folder app, run its self-test, and compile a per-user Windows installer. By default, release files go in a new sibling folder named `ChessOracle-Release-v<APP_VERSION>`.
 5. Attach `ChessOracle-v<APP_VERSION>-Setup.exe` to the GitHub release for the matching tag and use that version's CHANGELOG entry as the release notes. Unsigned PyInstaller builds may be flagged by antivirus software.
+
+ChessOracle is licensed under GPL-3.0-only. When distributing the Windows installer, make the matching source available with it; the bundled `chessvision` source is available from its upstream v0.13.1 tag (see `THIRD_PARTY_NOTICES.txt`).

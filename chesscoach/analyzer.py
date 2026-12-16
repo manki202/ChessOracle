@@ -27,6 +27,7 @@ from .constants import (
 from .config import DEFAULTS, cfg, file_log
 from .chesslogic import (
     score_cp_white, pov_cp, win_pct, move_accuracy, is_sacrifice, is_book_line, classify_move_ex,
+    expected_points, weighted_accuracy, game_phase,
     _STRUCT_BAD, board_from_placement, _status_ok, position_is_legal, find_transition,
     diff_squares, describe_gap, TrackResult, TrackerStore, TurnTracker, identify_opening
 )
@@ -43,6 +44,7 @@ from .stability import (
     changed_squares, vet_read, occupancy_scores, calibrate_occupancy, veto_flat, GapPacer, MateHold,
     PhantomLog
 )
+from .review import tactical_coach
 
 
 
@@ -1722,6 +1724,13 @@ class LoggedMove:
     cp_after:   Optional[float] = None
     acc:        Optional[float] = None
     label:      str = ""
+    ep_before:  Optional[float] = None
+    ep_after:   Optional[float] = None
+    ep_loss:    Optional[float] = None
+    tactical_tags: List[str] = field(default_factory=list)
+    coach_text: str = ""
+    key_moment: bool = False
+    phase:      str = ""
 
 
 @dataclass
@@ -1747,6 +1756,7 @@ class GameLogger:
         self.best: Dict[str, str] = {}          # epd -> engine best move (uci)
         self.result = ""                         # declared result, written to the PGN [Result] tag
         self.line_cp: Dict[str, Dict[str, float]] = {}   # epd -> {first move uci: cp (White POV)}, best line first
+        self.pv_by_key: Dict[str, List[chess.Move]] = {} # epd -> best principal variation
         self.edepth: Dict[str, int] = {}        # epd -> depth of the stored evaluation
         self.my_color = chess.WHITE
         self.last_saved_moves = -1
@@ -1844,6 +1854,7 @@ class GameLogger:
             self.evals[res.key] = cp
         if res.lines[0].moves:
             self.best[res.key] = res.lines[0].moves[0].uci()
+            self.pv_by_key[res.key] = list(res.lines[0].moves)
         # candidate lines of THIS search: compared with each other they carry no cross-search noise
         lc: Dict[str, float] = {}
         for ln in res.lines:
@@ -1858,6 +1869,7 @@ class GameLogger:
         for seg in self.segments:
             played: List[str] = []
             std = seg.start_fen == chess.STARTING_FEN
+            previous: Optional[LoggedMove] = None
             for m in seg.moves:
                 played.append(m.uci)
                 lc = self.line_cp.get(m.key_before)
@@ -1872,10 +1884,18 @@ class GameLogger:
                 if m.cp_before is None or m.cp_after is None:
                     m.acc, m.label = None, ("book" if book else "")
                     continue
-                wb = win_pct(pov_cp(m.cp_before, m.color))
-                wa = win_pct(pov_cp(m.cp_after, m.color))
-                loss = max(0.0, wb - wa)
-                m.acc = move_accuracy(wb, wa if wa < wb else wb)
+                b = chess.Board()
+                b.set_epd(m.key_before)
+                m.phase = game_phase(b, m.ply)
+                ep_before = expected_points(pov_cp(m.cp_before, m.color))
+                ep_after = expected_points(pov_cp(m.cp_after, m.color))
+                wb = ep_before * 100.0
+                wa = ep_after * 100.0
+                ep_loss = max(0.0, ep_before - ep_after)
+                loss = ep_loss * 100.0
+                m.ep_before, m.ep_after, m.ep_loss = ep_before, ep_after, ep_loss
+                m.acc = move_accuracy(ep_before, ep_after)
+                m.key_moment = abs(ep_after - ep_before) >= 0.15
                 best_uci = self.best.get(m.key_before)
                 is_best = best_uci == m.uci or (in_lines and loss <= 0.4)
                 sac, gap = False, None
@@ -1885,12 +1905,31 @@ class GameLogger:
                         gap = vals[0] - vals[1] if lc and next(iter(lc)) == m.uci else None
                     if loss <= 1.0:
                         try:
-                            b = chess.Board()
-                            b.set_epd(m.key_before)
                             sac = is_sacrifice(b, chess.Move.from_uci(m.uci))
                         except Exception:
                             sac = False
-                m.label = classify_move_ex(loss, is_best, sacrifice=sac, wb=wb, wa=wa, gap=gap, book=book)
+                forced = b.legal_moves.count() == 1
+                missed_opportunity = False
+                if previous is not None and previous.color != m.color:
+                    prev_chance = expected_points(pov_cp(previous.cp_after or 0.0, m.color))
+                    missed_opportunity = (
+                        previous.label in ("mistake", "blunder")
+                        and (prev_chance >= 0.75)
+                        and ep_after < 0.55
+                    )
+                m.label = classify_move_ex(
+                    loss, is_best, sacrifice=sac, wb=wb, wa=wa, gap=gap,
+                    book=(book and len(played) <= 12), forced=forced,
+                    miss=missed_opportunity, ep_loss=ep_loss)
+                try:
+                    after = b.copy(stack=False)
+                    after.push(chess.Move.from_uci(m.uci))
+                    m.tactical_tags, m.coach_text = tactical_coach(
+                        b, after, chess.Move.from_uci(m.uci),
+                        self.pv_by_key.get(m.key_before, []))
+                except Exception:
+                    m.tactical_tags, m.coach_text = [], ""
+                previous = m
 
     def accuracy_counts(self) -> Tuple[int, int]:
         """Counts of evaluated moves (you, opponent), excluding missing evaluations."""
@@ -1906,14 +1945,28 @@ class GameLogger:
 
 
     def accuracy(self) -> Tuple[Optional[float], Optional[float]]:
-        """-> (you, opponent), each the mean moveAcc of that player's counted moves."""
+        """-> (you, opponent), using volatility-weighted accuracy."""
         by = {chess.WHITE: [], chess.BLACK: []}
         for seg in self.segments:
             for m in seg.moves:
                 if m.acc is not None:
                     by[m.color].append(m.acc)
-        mean = lambda xs: (sum(xs) / len(xs)) if xs else None
-        return mean(by[self.my_color]), mean(by[not self.my_color])
+        return weighted_accuracy(by[self.my_color]), weighted_accuracy(by[not self.my_color])
+
+    def accuracy_by_phase(self) -> Dict[str, Tuple[Optional[float], Optional[float]]]:
+        """-> opening/middlegame/endgame accuracy for (you, opponent)."""
+        result: Dict[str, Tuple[Optional[float], Optional[float]]] = {}
+        for phase in ("opening", "middlegame", "endgame"):
+            by = {chess.WHITE: [], chess.BLACK: []}
+            for seg in self.segments:
+                for m in seg.moves:
+                    if m.phase == phase and m.acc is not None:
+                        by[m.color].append(m.acc)
+            result[phase] = (
+                weighted_accuracy(by[self.my_color]),
+                weighted_accuracy(by[not self.my_color]),
+            )
+        return result
 
     def last_label(self) -> str:
         for seg in reversed(self.segments):
@@ -1954,6 +2007,8 @@ class GameLogger:
                     bits.append(f"eval {m.cp_after / 100:+.2f}")
                 if m.label:
                     bits.append(m.label)
+                if getattr(m, "coach_text", ""):
+                    bits.append(m.coach_text)
                 node.comment = " ".join(bits)
             out.append(game.accept(chess.pgn.StringExporter(headers=True, variations=True,
                                                             comments=True)))

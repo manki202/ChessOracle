@@ -5,6 +5,13 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
+$pythonVersionOutput = & python -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')"
+if ($LASTEXITCODE -ne 0) {
+    throw 'Could not determine the configured Python version.'
+}
+if ([version]$pythonVersionOutput.Trim() -lt [version]'3.11') {
+    throw 'Python 3.11 or later is required to build ChessOracle.'
+}
 $versionOutput = & python -c "from chesscoach.constants import APP_VERSION; print(APP_VERSION)"
 if ($LASTEXITCODE -ne 0) {
     throw 'Could not read APP_VERSION using the configured Python interpreter.'
@@ -80,6 +87,7 @@ function Invoke-PyInstallerBuild {
         '--clean', '--noconfirm', '--onedir', $consoleOption,
         '--name', 'ChessOracle',
         '--collect-all', 'chess',
+        '--collect-all', 'chessvision',
         '--specpath', $WorkPath,
         '--distpath', $DistPath,
         '--workpath', $WorkPath,
@@ -113,6 +121,12 @@ try {
     if (-not (Test-Path -LiteralPath $releaseExe)) {
         throw 'No-console ChessOracle executable was not produced.'
     }
+    $visionModel = Get-ChildItem -LiteralPath (Join-Path $payloadRoot 'ChessOracle') -Filter 'chess_piece_classifier.onnx' -File -Recurse | Select-Object -First 1
+    if (-not $visionModel) {
+        throw 'PyInstaller did not include the chessvision board-recognition model.'
+    }
+    Copy-Item -LiteralPath (Join-Path $repoRoot 'LICENSE') -Destination (Join-Path $payloadRoot 'ChessOracle')
+    Copy-Item -LiteralPath (Join-Path $repoRoot 'THIRD_PARTY_NOTICES.txt') -Destination (Join-Path $payloadRoot 'ChessOracle')
     $windowedTest = Start-Process -FilePath $releaseExe -ArgumentList '--selftest' -PassThru -WindowStyle Hidden
     if (-not $windowedTest.WaitForExit(60000)) {
         Stop-Process -Id $windowedTest.Id

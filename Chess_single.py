@@ -39,11 +39,8 @@ import statistics
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from typing import Any, List, Optional, Sequence, Tuple
-from collections import deque
-from typing import Dict, List, Optional, Tuple
-import chess.pgn
-import mss
-from PyQt5.QtCore import QThread, pyqtSignal
+from typing import Callable, Iterable, Optional
+from typing import Dict, FrozenSet, Hashable, List, Optional, Tuple
 import html as _html
 from typing import Optional, Tuple
 from PyQt5.QtWidgets import (
@@ -57,6 +54,18 @@ from PyQt5.QtGui import (
     QPainter, QColor, QPolygonF, QBrush, QPainterPath, QLinearGradient, QPen, QFont, QFontMetrics,
     QPalette, QPixmap, QIcon, QFontMetricsF, QCursor
 )
+from typing import Iterable, List, Optional, Tuple
+import chess.pgn
+from PyQt5.QtCore import Qt, QThread, pyqtSignal
+from PyQt5.QtGui import QColor, QPainter, QPen, QPainterPath
+from PyQt5.QtWidgets import (
+    QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QListWidget, QListWidgetItem,
+    QWidget, QFileDialog, QApplication
+)
+from collections import deque
+from typing import Dict, List, Optional, Tuple
+import mss
+from PyQt5.QtCore import QThread, pyqtSignal
 import webbrowser
 from typing import Optional
 import chess.svg
@@ -76,13 +85,6 @@ from PyQt5.QtCore import (
 from PyQt5.QtGui import (
     QPainter, QColor, QGuiApplication, QPolygonF, QBrush, QPainterPath, QLinearGradient, QPen,
     QFont, QFontMetrics, QImage
-)
-from typing import Iterable, List, Optional, Tuple
-from PyQt5.QtCore import Qt, QThread, pyqtSignal
-from PyQt5.QtGui import QColor, QPainter, QPen
-from PyQt5.QtWidgets import (
-    QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QListWidget, QListWidgetItem,
-    QWidget, QFileDialog, QApplication
 )
 import pathlib
 import platform
@@ -117,7 +119,7 @@ from PyQt5.QtGui import QFont
 APP_NAME        = "ChessOracle"
 
 
-APP_VERSION = "2.7.5"
+APP_VERSION = "2.7.9"
 
 
 ORG_NAME        = "ChessOracle"
@@ -370,9 +372,10 @@ ARROW_ALPHA = 200
 MOVE_TEXT = ["#FF6B6B", "#FFD700", "#4ADE80"]
 
 
-CLASS_COLORS = {"brilliant": "#26C2A3", "great": "#5C9CE6", "best": "#4ADE80", "excellent": "#8FD14F",
-                "good": "#86EFAC", "book": "#C9A26B", "inaccuracy": "#FACC15",
-                "mistake": "#FB923C", "blunder": "#F87171"}
+CLASS_COLORS = {"forced": "#A78BFA", "brilliant": "#26C2A3", "great": "#5C9CE6", "best": "#4ADE80",
+                "excellent": "#8FD14F", "good": "#86EFAC", "book": "#C9A26B",
+                "inaccuracy": "#FACC15", "miss": "#F472B6", "mistake": "#FB923C",
+                "blunder": "#F87171"}
 
 
 ARROW_SHAFT_FRAC  = 0.18
@@ -511,6 +514,8 @@ DEFAULTS = {
     "show_threats":     False,    # highlight hanging pieces and immediate captures
     "training_mode":    False,    # hide hints until a move is played or Space reveals them
     "training_stats":   "{}",     # rolling training score (JSON)
+    "phantom_guard":    True,
+    "eval_smoothing":   True,
     "cfg_ver":          1,
 }
 
@@ -855,9 +860,48 @@ def eval_bar_fraction(cp) -> float:
     return round(max(0.0, min(1.0, f)), 10)
 
 
+def expected_points(cp: Optional[float], mate_in: Optional[int] = None,
+                    perspective: bool = chess.WHITE) -> float:
+    """ChessOracle EP convention: result is in [0,1] for `perspective`."""
+    if mate_in is not None:
+        ep = 1.0 if mate_in > 0 else 0.0
+        return ep if perspective == chess.WHITE else 1.0 - ep
+    if cp is None:
+        return 0.5
+    cp = max(-10000.0, min(10000.0, float(cp)))
+    if perspective == chess.BLACK:
+        cp = -cp
+    return 1.0 / (1.0 + math.exp(-0.00368208 * cp))
+
+
 def move_accuracy(win_before: float, win_after: float) -> float:
-    a = 103.1668 * math.exp(-0.04354 * (win_before - win_after)) - 3.1669
-    return max(0.0, min(100.0, a))
+    """Chess.com-compatible accuracy curve; inputs may be EP loss or legacy win-% values."""
+    if 0.0 <= win_before <= 1.0 and 0.0 <= win_after <= 1.0:
+        loss = max(0.0, win_before - win_after)
+        loss_pct = 100.0 * loss
+    else:
+        loss_pct = max(0.0, float(win_before) - float(win_after))
+    if loss_pct <= 0.0:
+        return 100.0
+    acc = 103.1668 * math.exp(-0.04354 * loss_pct) - 3.1669
+    return max(0.0, min(100.0, acc))
+
+
+def weighted_accuracy(values: Sequence[float]) -> Optional[float]:
+    """Volatility-weighted mean, plus arithmetic/harmonic blend for stable game summaries."""
+    xs = [float(v) for v in values if v is not None]
+    if not xs:
+        return None
+    if len(xs) == 1:
+        return max(0.0, min(100.0, xs[0]))
+    mean = sum(xs) / len(xs)
+    variance = sum((x - mean) * (x - mean) for x in xs) / len(xs)
+    volatility = min(20.0, math.sqrt(variance) / 10.0)
+    weighted = sum(v * (1.0 + (100.0 - v) / 100.0) for v in xs) / sum(
+        1.0 + (100.0 - v) / 100.0 for v in xs)
+    harmonic = len(xs) / sum(1.0 / max(0.01, v) for v in xs)
+    blend = (0.55 * mean + 0.25 * weighted + 0.20 * harmonic)
+    return max(0.0, min(100.0, blend * (1.0 - min(0.08, volatility * 0.01))))
 
 
 _PIECE_VAL = {chess.PAWN: 1, chess.KNIGHT: 3, chess.BISHOP: 3, chess.ROOK: 5, chess.QUEEN: 9, chess.KING: 100}
@@ -907,7 +951,8 @@ def is_book_line(ucis: Sequence[str]) -> bool:
 
 
 def classify_move_ex(loss: float, is_best: bool, *, sacrifice: bool = False, wb: float = 50.0,
-                     wa: float = 50.0, gap: Optional[float] = None, book: bool = False) -> str:
+                     wa: float = 50.0, gap: Optional[float] = None, book: bool = False,
+                     forced: bool = False, miss: bool = False, ep_loss: Optional[float] = None) -> str:
     """loss / wb / wa / gap are win-% points from the mover's point of view.
     book       -> a known opening move
     brilliant  -> (near-)best move that sacrifices material, mover is not already winning big and
@@ -915,6 +960,8 @@ def classify_move_ex(loss: float, is_best: bool, *, sacrifice: bool = False, wb:
     great      -> the best move when the next-best candidate is clearly worse (gap) and the game
                   was still undecided
     otherwise the usual best / excellent / good / inaccuracy / mistake / blunder by win-% loss."""
+    if forced:
+        return "forced"
     if book:
         return "book"
     if is_best or loss <= 0.4:
@@ -922,6 +969,9 @@ def classify_move_ex(loss: float, is_best: bool, *, sacrifice: bool = False, wb:
             return "brilliant"
         if gap is not None and gap >= 15.0 and wb <= 90.0:
             return "great"
+    if miss:
+        return "miss"
+    if is_best or loss <= 0.4:
         return "best"
     return classify_move(loss, False)
 
@@ -938,6 +988,20 @@ def classify_move(loss: float, is_best: bool) -> str:
     if loss < 20.0:
         return "mistake"
     return "blunder"
+
+
+def game_phase(board: chess.Board, ply: int = 0) -> str:
+    """Material-aware phase label used for Opening/Middlegame/Endgame accuracy."""
+    if board is None:
+        return "opening"
+    occupied = board.occupied_co[chess.WHITE] | board.occupied_co[chess.BLACK]
+    piece_count = chess.popcount(occupied)
+    queens = len(board.pieces(chess.QUEEN, chess.WHITE)) + len(board.pieces(chess.QUEEN, chess.BLACK))
+    if piece_count >= 14 and queens >= 1:
+        return "opening" if ply <= 12 else "middlegame"
+    if piece_count <= 10 or (piece_count <= 12 and queens == 0):
+        return "endgame"
+    return "middlegame"
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -1573,7 +1637,7 @@ def download_stockfish(progress_cb=None, cancel=None, skip_tag: str = "") -> Tup
     -> (ok, message, tag, destination). `skip_tag` equal to the latest tag = already up to date (ok, no path)."""
     def cancelled() -> bool:
         return bool(cancel is not None and cancel.is_set())
-    req = urllib.request.Request(SF_REPO_API, headers={"User-Agent": "ChessOracle/2.7.5",
+    req = urllib.request.Request(SF_REPO_API, headers={"User-Agent": f"{APP_NAME}/{APP_VERSION}",
                                                        "Accept": "application/vnd.github+json"})
     with urllib.request.urlopen(req, timeout=20) as response:
         release = json.loads(response.read().decode("utf-8"))
@@ -1589,7 +1653,7 @@ def download_stockfish(progress_cb=None, cancel=None, skip_tag: str = "") -> Tup
     if not url:
         return False, "No Windows universal asset in the latest release.", tag, ""
     buf = io.BytesIO()
-    with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "ChessOracle/2.7.5"}),
+    with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": f"{APP_NAME}/{APP_VERSION}"}),
                                 timeout=60) as response:
         total = int(response.headers.get("Content-Length") or 0)
         got = 0
@@ -1723,8 +1787,7 @@ class StockfishUpdater(QObject):
             settings.setValue("stockfish_path", destination)
             settings.sync()
             engine_registry.update_path("stockfish", destination, tag)
-            self.log_message.emit(
-                f"Stockfish updated to {tag}. Restart the engine manually to use the new binary.")
+            self.log_message.emit(f"Stockfish updated to {tag}.")
             self.installed.emit(destination)
             self.state_changed.emit(tag, destination)
         except (urllib.error.HTTPError, urllib.error.URLError):
@@ -3188,1820 +3251,576 @@ class ProfileLearner:
 
 
 # ═══════════════════════════════════════════════════════════════════════════
-# Module: chesscoach.analyzer
+# Module: chesscoach.animator
 # ═══════════════════════════════════════════════════════════════════════════
-# ═══════════════════════════════════════════════════════════════════════════════
-#  Events / jobs / results passed between threads
-# ═══════════════════════════════════════════════════════════════════════════════
-@dataclass
-class PositionEvent:
-    seq:            int
-    board:          chess.Board
-    placement:      str
-    confidence:     float = 1.0
-    turn_known:     bool = False
-    turn_source:    str = "unknown"
-    my_color:       bool = chess.WHITE
-    black_bottom:   bool = False
-    detected_bb:    Optional[bool] = None
-    orient_conf:    float = 0.0
-    orient_source:  str = "default"
-    move:           Optional[chess.Move] = None
-    moves_sequence: List[chess.Move] = field(default_factory=list)
-    prev_placement: Optional[str] = None
-    gap:            bool = False
-    changed:        bool = True
-    reanalysis:     bool = False
-    wants_arrows:   bool = False
-    wants_eval:     bool = False
-    message:        str = ""
-    terminal:       bool = False
-    terminal_cp:    Optional[float] = None     # White-POV cp when the TRUE position is game over
-    san:            str = ""
-    result:         str = ""                   # declared / auto-declared result ("1-0" | "0-1" | "1/2-1/2")
+def ease_out_cubic(t: float) -> float:
+    t = max(0.0, min(1.0, float(t)))
+    return 1.0 - (1.0 - t) ** 3
 
 
-@dataclass
-class Snapshot:
-    """One settled, gate-confirmed board picture (a move was played)."""
-    ts:      float                          # monotonic capture time
-    bgr:     object                         # full board crop (numpy BGR)
-    small:   object = None                  # 32x32 settle frame
-    texture: object = None                  # 8x8 square texture (optional)
-    verdict: Optional["GateVerdict"] = None
+def ease_in_out_quad(t: float) -> float:
+    t = max(0.0, min(1.0, float(t)))
+    if t < 0.5:
+        return 2.0 * t * t
+    return 1.0 - ((-2.0 * t + 2.0) ** 2) / 2.0
 
 
-class PollBackoff:
-    """Queue overflow = the player is faster than capture can keep up: slow the collector down
-    (x1.5 per overflow, up to x3) for SHOT_BACKOFF_SECS, then restore SHOT_POLL."""
-    def __init__(self, base: float = SHOT_POLL):
-        self.base = float(base)
-        self._mult = 1.0
-        self._until = 0.0
-
-    def overflow(self, now: float) -> None:
-        self._mult = min(SHOT_BACKOFF_MAX, self._mult * SHOT_BACKOFF_STEP) if now < self._until \
-            else SHOT_BACKOFF_STEP
-        self._until = now + SHOT_BACKOFF_SECS
-
-    def poll(self, now: float) -> float:
-        if now >= self._until:
-            self._mult = 1.0
-        return self.base * self._mult
+def spring(t: float, frequency: float = 8.0, damping: float = 0.78) -> float:
+    t = max(0.0, min(1.0, float(t)))
+    if t >= 1.0:
+        return 1.0
+    w = math.pi * 2.0 * frequency
+    decay = math.exp(-damping * w * t)
+    return 1.0 - decay * math.cos(w * t)
 
 
-class EngineHold:
-    """While a burst of queued snapshots is replayed no engine job is submitted; when the queue has
-    drained (and stayed idle for SHOT_LAG) exactly one release() fires, so only the newest board is analysed."""
+class DampedSpring:
+    def __init__(self, value: float = 0.0, frequency: float = 3.0, zeta: float = 0.82):
+        self.x = self.target = float(value)
+        self.velocity = 0.0
+        self.frequency = float(frequency)
+        self.zeta = float(zeta)
+
+    def snap(self, value: float) -> None:
+        self.x = self.target = float(value)
+        self.velocity = 0.0
+
+    def retarget(self, target: float) -> None:
+        self.target = float(target)
+
+    def settled(self, eps: float = 0.0005) -> bool:
+        return abs(self.x - self.target) <= eps and abs(self.velocity) <= eps
+
+    def step(self, dt: float) -> float:
+        dt = max(0.0, min(0.05, float(dt)))
+        if dt <= 0.0:
+            return self.x
+        omega = 2.0 * math.pi * self.frequency
+        steps = max(1, int(math.ceil(dt / 0.004)))
+        h = dt / steps
+        for _ in range(steps):
+            acceleration = omega * omega * (self.target - self.x) - 2.0 * self.zeta * omega * self.velocity
+            self.velocity += acceleration * h
+            self.x += self.velocity * h
+        if self.settled():
+            self.x = self.target
+            self.velocity = 0.0
+        return self.x
+
+
+class AnimationScheduler:
+    """Qt-independent fixed-duration animation registry; consumers call update() in their 16 ms timer."""
+
     def __init__(self):
-        self.dirty = False
+        self._tracks = {}
+        self._monotonic = time.monotonic
 
-    def hold(self) -> None:
-        self.dirty = True
+    def animate(self, key: str, duration_ms: int, from_value: float, to_value: float,
+                on_update: Callable[[float], None], easing: Callable[[float], float] = ease_out_cubic,
+                on_done: Optional[Callable[[], None]] = None) -> None:
+        now = self._monotonic()
+        self._tracks[str(key)] = {
+            "start": now,
+            "duration": max(0.001, float(duration_ms) / 1000.0),
+            "from": float(from_value),
+            "to": float(to_value),
+            "easing": easing,
+            "update": on_update,
+            "done": on_done,
+        }
 
-    def release(self, pending: bool, idle: float) -> bool:
-        if self.dirty and not pending and idle >= SHOT_LAG:
-            self.dirty = False
+    def cancel(self, key: str) -> None:
+        self._tracks.pop(str(key), None)
+
+    def update(self) -> bool:
+        if not self._tracks:
+            return False
+        now = self._monotonic()
+        for key in list(self._tracks):
+            track = self._tracks[key]
+            raw = (now - track["start"]) / track["duration"]
+            raw = max(0.0, min(1.0, raw))
+            value = track["from"] + (track["to"] - track["from"]) * track["easing"](raw)
+            track["update"](value)
+            if raw >= 1.0:
+                done = track["done"]
+                del self._tracks[key]
+                if done is not None:
+                    done()
+        return bool(self._tracks)
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Module: chesscoach.stability
+# ═══════════════════════════════════════════════════════════════════════════
+# A legal move changes at least this many squares on screen: from + to (castling 4, en passant 3).
+MIN_MOVE_SQUARES = 2
+
+
+# ── 1. pixel evidence ────────────────────────────────────────────────────────────────────────────
+def changed_squares(prev_small: Optional[np.ndarray], curr_small: Optional[np.ndarray],
+                    black_bottom: bool, threshold: float) -> Optional[FrozenSet[int]]:
+    """Squares (python-chess numbering, a1 = 0 ... h8 = 63) whose mean abs pixel diff between two 32x32x3
+    settle frames exceeds `threshold`.  Same arithmetic as squares_moved(), but it returns WHICH squares.
+    Returns None when there is no usable reference (missing / different shape): "no evidence"."""
+    if prev_small is None or curr_small is None:
+        return None
+    if prev_small.shape != curr_small.shape or curr_small.shape != (32, 32, 3):
+        return None
+    d = np.abs(curr_small.astype(np.int16) - prev_small.astype(np.int16)).mean(axis=2)
+    blocks = d.reshape(8, 4, 8, 4).mean(axis=(1, 3))
+    rows, cols = np.nonzero(blocks > float(threshold))
+    out = set()
+    for r, c in zip(rows.tolist(), cols.tolist()):
+        if black_bottom:                     # screen top row = rank 1, screen left = h-file
+            rank, file = r, 7 - c
+        else:                                # screen top row = rank 8, screen left = a-file
+            rank, file = 7 - r, c
+        out.add(rank * 8 + file)
+    return frozenset(out)
+
+
+@dataclass(frozen=True)
+class Vetted:
+    kind: str                       # "same" | "merged" | "pass"
+    pieces: Dict[int, Hashable]     # position to carry on with (the baseline itself for "same")
+    ignored: Tuple[int, ...]        # squares where the read differed but the pixels did NOT (sorted)
+    reason: str
+
+
+def vet_read(baseline: Dict[int, Hashable], read: Dict[int, Hashable],
+             changed: Optional[FrozenSet[int]]) -> Vetted:
+    """Pixel-support check of a recognised position against the last accepted one.
+
+    baseline / read   {square: piece} (anything comparable with ==, e.g. chess.Piece)
+    changed           squares whose pixels changed since the frame the baseline was accepted on
+                      (changed_squares()); None = no evidence -> "pass", nothing is altered.
+
+    "same"    the read adds nothing real: it equals the baseline, or differs only on squares whose pixels
+              did not change, or fewer than two squares changed (no move is possible) -> keep baseline.
+    "merged"  some differences are pixel-supported and some are not: take the read ONLY on changed squares.
+    "pass"    every difference is pixel-supported: use the read unchanged (the normal path then decides)."""
+    if changed is None:
+        return Vetted("pass", read, (), "no pixel evidence")
+    diff = [sq for sq in range(64) if baseline.get(sq) != read.get(sq)]
+    if not diff:
+        return Vetted("same", baseline, (), "identical")
+    if len(changed) < MIN_MOVE_SQUARES:
+        return Vetted("same", baseline, tuple(diff),
+                      f"{len(changed)} square(s) changed on screen: no move is possible")
+    ignored = tuple(sq for sq in diff if sq not in changed)
+    if not ignored:
+        return Vetted("pass", read, (), "every difference is pixel-supported")
+    merged: Dict[int, Hashable] = {}
+    for sq in range(64):
+        src = read if sq in changed else baseline
+        if sq in src:
+            merged[sq] = src[sq]
+    if merged == baseline:
+        return Vetted("same", baseline, ignored, "differences only on unchanged squares")
+    return Vetted("merged", merged, ignored, "ignored differences on unchanged squares")
+
+
+# ── 1b. occupancy: is there really a piece on that square? ────────────────────────────────────────
+def occupancy_scores(tex: Optional[np.ndarray], black_bottom: bool) -> Optional[np.ndarray]:
+    """Re-index the app's 8x8 square_texture() (screen orientation, [row][col]) to 64 scores in
+    python-chess numbering.  A flat square (empty, or tinted by a last-move highlight) scores ~0; a square
+    with a piece on it scores high."""
+    if tex is None:
+        return None
+    t = np.asarray(tex, dtype=np.float32)
+    if t.shape != (8, 8):
+        return None
+    out = np.zeros(64, dtype=np.float32)
+    for r in range(8):
+        for c in range(8):
+            rank, file = (r, 7 - c) if black_bottom else (7 - r, c)
+            out[rank * 8 + file] = t[r, c]
+    return out
+
+
+def calibrate_occupancy(scores: Optional[np.ndarray], baseline: Dict[int, Hashable],
+                        trusted: Optional[FrozenSet[int]] = None,
+                        min_ratio: float = 1.6, floor: float = 2.0) -> Optional[float]:
+    """Flat/textured threshold learned from THIS frame on squares whose content is known (the accepted
+    position, restricted to `trusted` = squares whose pixels did not change).  Leans to the flat side so a
+    real piece is never called empty.  None = the theme does not separate pieces from empties: do nothing."""
+    if scores is None:
+        return None
+    pool = range(64) if trusted is None else trusted
+    occ = [float(scores[s]) for s in pool if s in baseline]
+    emp = [float(scores[s]) for s in pool if s not in baseline]
+    if len(occ) < 4 or len(emp) < 6:
+        return None
+    e_hi = float(np.percentile(emp, 90))
+    o_lo = float(np.percentile(occ, 10))
+    if o_lo < max(floor, e_hi * min_ratio):
+        return None
+    return e_hi + 0.35 * (o_lo - e_hi)
+
+
+def veto_flat(baseline: Dict[int, Hashable], read: Dict[int, Hashable], scores: Optional[np.ndarray],
+              thr: Optional[float], changed: Optional[FrozenSet[int]]
+              ) -> Tuple[Dict[int, Hashable], Tuple[int, ...]]:
+    """Remove pieces the recogniser claims on squares that look FLAT (no piece-like texture).  Typical
+    case: the square a piece just left carries the site's last-move tint and is read as a rook.
+    Only squares whose content is in question are touched: empty in the baseline, or pixel-changed."""
+    if scores is None or thr is None:
+        return read, ()
+    out, vetoed = dict(read), []
+    for sq in sorted(read):
+        if float(scores[sq]) >= thr:
+            continue
+        if sq not in baseline or (changed is not None and sq in changed):
+            del out[sq]
+            vetoed.append(sq)
+    return out, tuple(vetoed)
+
+
+# ── 2. gap pacing ────────────────────────────────────────────────────────────────────────────────
+class GapPacer:
+    """Counts at most one unexplained read per `min_gap` seconds.
+
+    Re-reading a frozen frame returns the same wrong answer every ~0.1 s, so without pacing the
+    GAP_RESET_LIMIT counter and the "same read twice" rule are both satisfied inside a second.  Paced, a
+    restart needs the SAME unexplained position to persist for several seconds."""
+    def __init__(self, min_gap: float = 0.75):
+        self.min_gap = float(min_gap)
+        self._last = -1e9
+        self.held = 0                         # reads that were not counted (diagnostics)
+
+    def allow(self, now: float) -> bool:
+        if now - self._last >= self.min_gap:
+            self._last = now
             return True
+        self.held += 1
+        return False
+
+    def reset(self) -> None:
+        self._last = -1e9
+
+
+# ── 3. eval filter ───────────────────────────────────────────────────────────────────────────────
+def win_pct(cp: float) -> float:
+    """Same curve as the app's win_pct() (kept local so this module has no imports from the app)."""
+    return 50.0 + 50.0 * (2.0 / (1.0 + math.exp(-0.00368208 * float(cp))) - 1.0)
+
+
+class EvalFilter:
+    """Decides whether an engine score may touch the eval bar.  Call offer() for every score; apply it to
+    the bar only when it returns True.  Per position (`seq`):
+
+      * the FIRST score is shown once it is deep enough (>= min_depth), final, or `first_after` s old
+      * a shallower partial than one already seen is ignored (the search never "goes backwards")
+      * partial scores move the bar only when win-% changes by >= win_deadband, at most every min_interval
+      * a final score replaces the shown one when it differs by >= cp_deadband (stops +1.3 <-> +1.2 flicker)
+      * mate scores: a change of mate state shows only from a deep or final result"""
+    def __init__(self, min_depth: int = 10, first_after: float = 0.8, win_deadband: float = 1.0,
+                 cp_deadband: float = 8.0, min_interval: float = 0.30):
+        self.min_depth, self.first_after = int(min_depth), float(first_after)
+        self.win_deadband, self.cp_deadband = float(win_deadband), float(cp_deadband)
+        self.min_interval = float(min_interval)
+        self.accepted = self.rejected = 0
+        self._seq: Optional[int] = None
+        self._reset(None, 0.0)
+
+    def _reset(self, seq: Optional[int], now: float) -> None:
+        self._seq = seq
+        self._t0 = now
+        self._shown: Optional[Tuple[float, Optional[int]]] = None      # (cp_white, mate_white)
+        self._depth = 0
+        self._t_last = -1e9
+
+    def begin(self, seq: int, now: float) -> None:
+        """A new position was published: the next score is the first one for it."""
+        self._reset(seq, now)
+
+    def rebind(self, seq: int) -> None:
+        """The SAME position was published again (new seq, nothing changed): keep what is already shown."""
+        self._seq = seq
+
+    def offer(self, seq: int, cp_white: Optional[float], mate_white: Optional[int], depth: int,
+              final: bool, now: float) -> bool:
+        if seq != self._seq:
+            self._reset(seq, now)
+        if cp_white is None and mate_white is None:
+            return self._no()
+        cp = float(cp_white) if cp_white is not None else (1000.0 if (mate_white or 0) > 0 else -1000.0)
+        depth = int(depth or 0)
+        deep = final or depth >= self.min_depth
+        if self._shown is None:
+            if deep or now - self._t0 >= self.first_after:
+                return self._yes(cp, mate_white, depth, now)
+            self._depth = max(self._depth, depth)
+            return self._no()
+        if depth < self._depth and not final:
+            return self._no()
+        s_cp, s_mate = self._shown
+        if mate_white != s_mate:
+            return self._yes(cp, mate_white, depth, now) if deep else self._no()
+        if mate_white is not None:                     # same mate announcement: nothing new to show
+            return self._no()
+        d_cp = abs(cp - s_cp)
+        if final:
+            return self._yes(cp, mate_white, depth, now) if d_cp >= self.cp_deadband else self._no()
+        if now - self._t_last < self.min_interval:
+            return self._no()
+        if abs(win_pct(cp) - win_pct(s_cp)) >= self.win_deadband:
+            return self._yes(cp, mate_white, depth, now)
+        return self._no()
+
+    def _yes(self, cp: float, mate: Optional[int], depth: int, now: float) -> bool:
+        self._shown, self._t_last = (cp, mate), now
+        self._depth = max(self._depth, depth)
+        self.accepted += 1
+        return True
+
+    def _no(self) -> bool:
+        self.rejected += 1
         return False
 
 
-class ShotQueue:
-    """Thread-safe FIFO of Snapshot objects, one per detected board change."""
-    def __init__(self, maxlen: int = SHOT_QUEUE_MAX, lag: float = SHOT_LAG):
-        self._dq = deque()
-        self._lock = threading.Lock()
-        self.maxlen = int(maxlen)
-        self.lag = float(lag)
-        self.overflowed = 0
-        self.last_activity = 0.0                       # monotonic time of the last push / pop
-        self.stats = {"queued": 0, "replayed": 0, "skipped": 0, "dropped": 0}
+# ── 4. delayed "stale" dimming ───────────────────────────────────────────────────────────────────
+class DelayedFlag:
+    """request() starts a countdown; poll() turns the flag ON only if cancel() has not come within `delay`.
+    A score that arrives quickly therefore never dims the bar at all."""
+    def __init__(self, delay: float = 0.35):
+        self.delay = float(delay)
+        self.on = False
+        self._t: Optional[float] = None
 
-    def note(self, name: str, n: int = 1) -> None:
-        with self._lock:
-            self.stats[name] = self.stats.get(name, 0) + n
+    def request(self, now: float) -> None:
+        if not self.on and self._t is None:
+            self._t = now
 
-    def push(self, ts: float, bgr, small=None, texture=None, verdict=None) -> bool:
-        """Queue a snapshot; returns True when the oldest one had to be dropped to make room."""
-        with self._lock:
-            dropped = False
-            if len(self._dq) >= self.maxlen:
-                self._dq.popleft()
-                self.overflowed += 1
-                self.stats["dropped"] += 1
-                dropped = True
-            self._dq.append(Snapshot(ts, bgr, small, texture, verdict))
-            self.stats["queued"] += 1
-            self.last_activity = time.monotonic()
-            return dropped
+    def cancel(self) -> None:
+        self._t, self.on = None, False
 
-    def pop(self) -> Optional["Snapshot"]:
-        with self._lock:
-            if not self._dq:
-                return None
-            self.last_activity = time.monotonic()
-            return self._dq.popleft()
+    def pending(self) -> bool:
+        return self._t is not None
 
-    def idle_for(self, now: Optional[float] = None) -> float:
-        """Seconds since the queue was last touched (large when never)."""
-        now = time.monotonic() if now is None else now
-        return now - self.last_activity
-
-    def stats_line(self) -> str:
-        with self._lock:
-            st = dict(self.stats)
-        return (f"queue stats: queued {st['queued']} · replayed {st['replayed']} · "
-                f"skipped {st['skipped']} · dropped {st['dropped']}")
-
-    def clear(self):
-        with self._lock:
-            self._dq.clear()
-
-    def __len__(self):
-        with self._lock:
-            return len(self._dq)
-
-    def pending(self, now: Optional[float] = None) -> bool:
-        """True when the reader should drain the queue: two or more snapshots are waiting,
-        or the only one has been waiting longer than `lag` (the live reader is behind)."""
-        with self._lock:
-            if not self._dq:
-                return False
-            if len(self._dq) >= 2:
-                return True
-            now = time.monotonic() if now is None else now
-            return now - self._dq[0].ts >= self.lag
+    def poll(self, now: float) -> bool:
+        if self._t is not None and now - self._t >= self.delay:
+            self._t, self.on = None, True
+        return self.on
 
 
-class ShotCollector(threading.Thread):
-    """Watches the detected board on its own screen grabber and queues one snapshot every time
-    the board changes and then holds still (= a move was played). Works while the analyzer is
-    busy recognising, so quick moves in fast games are not lost."""
-    def __init__(self, owner):
-        super().__init__(daemon=True, name="ShotCollector")
-        self._owner = owner
-        self._halt = False
+# ── 4b. checkmate must be stable before it ends the game ─────────────────────────────────────────
+class MateHold:
+    """A checkmate seen in ONE read (often a phantom rook on a highlighted square) must not declare a
+    result.  arm() when a mate position is accepted; ready() is True only if the SAME position is still the
+    accepted one `hold` seconds later (the next real move or a corrected read replaces it)."""
+    def __init__(self, hold: float = 1.0):
+        self.hold = float(hold)
+        self._p: Optional[str] = None
+        self._t = 0.0
 
-    def halt(self):
-        self._halt = True
+    def arm(self, placement: str, now: float) -> None:
+        if placement != self._p:
+            self._p, self._t = placement, now
 
-    @staticmethod
-    def _queue(owner, backoff: "PollBackoff", now: float, bgr, small, verdict) -> bool:
-        """Queue one confirmed snapshot; True when the oldest was dropped (and backoff started)."""
-        dropped = owner._shots.push(now, bgr, small, None, verdict)
-        if dropped:
-            backoff.overflow(now)
-        try:
-            owner.snapshot_queued.emit(len(owner._shots))
-        except Exception:
-            pass
-        return dropped
+    def armed(self) -> bool:
+        return self._p is not None
 
-    @staticmethod
-    def _warn(owner, now: float, last: float) -> float:
-        if now - last > 4.0:
-            owner.log_message.emit(f"[{time.strftime('%H:%M:%S')}] Snapshot queue full — dropped the oldest "
-                                   f"(playing faster than the board can be read); capture slowed briefly.")
-            file_log("snapshot queue overflow: oldest dropped")
-            return now
-        return last
+    def ready(self, placement: str, now: float) -> bool:
+        return self._p is not None and self._p == placement and now - self._t >= self.hold
 
-    def run(self):
-        owner = self._owner
-        try:
-            factory = owner._frame_source_factory or getattr(mss, "MSS", None) or mss.mss
-            with factory() as sct:
-                prev = last_q = None
-                changed = False
-                stable_since = None
-                geom_ts = None
-                gate = MoveGate(owner._cursor, parent=owner._gate)      # own baseline: last QUEUED snapshot
-                backoff = PollBackoff()
-                last_warn = 0.0
-                while owner.running and not self._halt:
-                    geom = owner._geom
-                    if geom is None or not cfg["fast_queue"] or time.monotonic() < owner._own_anim_until:
-                        prev = None
-                        time.sleep(0.05)
-                        continue
-                    if geom.timestamp != geom_ts:                 # board (re)detected: start fresh
-                        geom_ts = geom.timestamp
-                        prev = last_q = None
-                        changed, stable_since = False, None
-                        gate.reset()
-                    x, y, w, h = geom.physical
-                    try:
-                        bgr = shot_to_bgr(sct.grab({"left": x, "top": y, "width": w, "height": h}))
-                    except Exception:
-                        time.sleep(0.1)
-                        continue
-                    now = time.monotonic()
-                    small = settle_pixels(bgr)
-                    gated = bool(cfg["move_gate"])
-                    if gated and not gate.has_baseline():
-                        gate.set_baseline(small, bgr)
-                    if prev is not None:
-                        if squares_moved(prev, small) > 0:
-                            changed, stable_since = True, None
-                        elif changed:
-                            if stable_since is None:
-                                stable_since = now
-                            if now - stable_since >= SHOT_SETTLE:
-                                if last_q is not None and squares_moved(last_q, small) == 0:
-                                    changed, stable_since = False, None      # back to the last queued picture
-                                elif not gated:
-                                    changed, stable_since = False, None
-                                    if self._queue(owner, backoff, now, bgr, small, None):
-                                        last_warn = self._warn(owner, now, last_warn)
-                                    last_q = small
-                                else:
-                                    # cursor + piece checks: queue only a CONFIRMED move (a piece in hand
-                                    # or a highlight is not one). A doubtful change is re-checked every
-                                    # poll and let through after GATE_MAX_HOLD, so nothing is ever lost.
-                                    gv = gate.check(small, bgr, geom.physical, now)
-                                    if gv.go:
-                                        changed, stable_since = False, None
-                                        if self._queue(owner, backoff, now, bgr, small, gv):
-                                            last_warn = self._warn(owner, now, last_warn)
-                                        last_q = small
-                                        gate.set_baseline(small, bgr)
-                    prev = small
-                    time.sleep(backoff.poll(time.monotonic()))
-        except Exception as exc:
-            owner.log_message.emit(f"Snapshot queue stopped: {exc}")
+    def clear(self) -> None:
+        self._p = None
 
 
-def _piece_diff(a: dict, b: dict) -> int:
-    return sum(1 for sq in (a.keys() | b.keys()) if a.get(sq) != b.get(sq))
+# ── 5. diagnostics ───────────────────────────────────────────────────────────────────────────────
+class PhantomLog:
+    """Counters + a log line at most every `every` seconds (a still board must not spam the log)."""
+    def __init__(self, every: float = 10.0):
+        self.every = float(every)
+        self.same = self.merged = self.paced = 0
+        self._t = -1e9
 
-
-def replay_snapshots(q: "ShotQueue", placement_of, tracker: "TurnTracker",
-                     last_placement: Optional[str] = None, last_ts: float = 0.0) -> List["TrackResult"]:
-    """Drain `q` oldest-first. Each snapshot is turned into a placement by `placement_of(snapshot)` and fed
-    to `tracker.update()` exactly once, in order. Snapshots older than the last accepted one or with an
-    unchanged placement are skipped. (The analyzer applies the same rules inside _cycle_queued; this is the
-    headless form used by --selftest.)"""
-    out: List[TrackResult] = []
-    while True:
-        snap = q.pop()
-        if snap is None:
-            return out
-        if snap.ts <= last_ts:
-            q.note("skipped")
-            continue
-        placement = placement_of(snap)
-        if placement == last_placement:
-            q.note("skipped")
-            continue
-        q.note("replayed")
-        out.append(tracker.update(placement))
-        last_placement, last_ts = placement, snap.ts
-
-
-def repair_noisy_read(read: "chess.Board", baseline: Optional["chess.Board"]) -> Optional[str]:
-    """An arrow / highlight drawn on the page can make the vision model see extra pieces, so the
-    read is illegal. Look for the legal position nearest to the read among the confirmed baseline
-    (or the standard start when there is none) and everything up to two plies after it.
-    Returns that position's placement only if it is close (<= REPAIR_MAX_DIFF squares) and clearly
-    closer than the runner-up; otherwise None."""
-    try:
-        if baseline is None:
-            roots = [chess.Board()]
+    def note(self, kind: str, text: str, now: float) -> Optional[str]:
+        if kind == "same":
+            self.same += 1
+        elif kind == "merged":
+            self.merged += 1
         else:
-            first = baseline.copy(stack=False)
-            other = baseline.copy(stack=False)
-            other.turn = not baseline.turn                       # the turn may not be proven
-            other.ep_square = None
-            roots = [first, other]
-        seen = {}
-        frontier = []
-        for r in roots:
-            key = r.board_fen()
-            if key not in seen:
-                seen[key] = r.piece_map()
-                frontier.append(r)
-        for _ply in range(2):
-            nxt = []
-            for b in frontier:
-                for mv in list(b.legal_moves):
-                    c = b.copy(stack=False)
-                    c.push(mv)
-                    key = c.board_fen()
-                    if key not in seen:
-                        seen[key] = c.piece_map()
-                        nxt.append(c)
-            frontier = nxt
-        rm = read.piece_map()
-        ranked = sorted((_piece_diff(rm, pm), key) for key, pm in seen.items())
-        best_d, best_key = ranked[0]
-        if best_d > REPAIR_MAX_DIFF:
-            return None
-        if len(ranked) > 1 and ranked[1][0] - best_d < REPAIR_MIN_MARGIN:
-            return None
-        return best_key
-    except Exception:
+            self.paced += 1
+        if now - self._t >= self.every:
+            self._t = now
+            return (f"[PHANTOM] {text}  (ignored: {self.same} unchanged-picture, {self.merged} merged, "
+                    f"{self.paced} paced)")
         return None
 
 
-class AnalyzerThread(QThread):
-    phase_changed      = pyqtSignal(str)
-    geometry_ready     = pyqtSignal(object)      # BoardGeometry
-    startup_frame      = pyqtSignal(object)      # first detected board crop, for one-time intro
-    no_board           = pyqtSignal(str)
-    scan_started       = pyqtSignal()            # a capture->recognise cycle is being performed
-    frame_scanned      = pyqtSignal(bool)
-    position_read      = pyqtSignal(object)      # {"fen","confidence"} for the Check-Position viewer
-    position_confirmed = pyqtSignal(object)      # PositionEvent
-    toast              = pyqtSignal(str)         # short notice for the panel toast
-    snapshot_queued    = pyqtSignal(int)         # queue length after a snapshot was queued
-    queue_drained      = pyqtSignal()            # burst over: the newest position is about to be analysed
-    clear_requested    = pyqtSignal(str)
-    read_rejected      = pyqtSignal(str)
-    log_message        = pyqtSignal(str)
-    debug_updated      = pyqtSignal(object)
-    scan_state         = pyqtSignal(str)         # -> ScanOverlay.set_state (queued onto the GUI thread)
-    hover_motion       = pyqtSignal(bool, object) # -> HoverBlurOverlay.set_motion (GUI thread)
-
-    def __init__(self, region_logical, dpr, worker: EngineWorker, depth=DEFAULTS["depth"],
-                 frame_source_factory=None, predictor_override=None, recorder=None):
-        super().__init__()
-        self.dpr = float(dpr)
-        rx, ry, rw, rh = region_logical
-        self._region_phys = (int(round(rx * dpr)), int(round(ry * dpr)),
-                             int(round(rw * dpr)), int(round(rh * dpr)))
-        self.worker  = worker
-        self.depth   = int(depth)
-        self.running = True
-        self._frame_source_factory = frame_source_factory
-        self._predictor_override = predictor_override
-        self._recorder = recorder
-        self._rec_frame_idx = 0
-        self._last_gate_info = (True, False, "none")
-        self._cur_rec_ctx: Optional[dict] = None
-        self._profile_learner = ProfileLearner()
-        self._profile_settle_seconds: Optional[float] = None
-        self._last_settle_elapsed: Optional[float] = None
-
-        self._geom: Optional[BoardGeometry] = None
-        self._base_score: Optional[float] = None
-        self._geom_fail = 0
-        self._redetect = False
-        self._last_detect_t = 0.0
-        self._last_refine_t = time.monotonic()
-        self._bbox_checked = False
-        self._bbox_seeds: List[Tuple[int, int, int]] = []
-        self._noboard_reported = False
-        self._startup_frame_sent = False
-
-        self.tracker = TurnTracker()
-        self._cur_tr: Optional[TrackResult] = None
-        self._orient_score = 0.0
-        self._orient_n = 0
-        self._orient_conf = 0.0
-        self._pending_turn: Optional[bool] = None
-        self._pending_release = False                 # "My turn" pressed again -> back to automatic
-        self._manual_fen: Optional[str] = None        # placement the user declared "my move" for
-        self._last_known_my_color: Optional[bool] = None   # colour backed by override / image
-        self._last_good_turn: Optional[bool] = None        # last side to move that was proven
-        self._stored: Optional[TrackerStore] = None        # persisted baseline (consumed once)
-
-        self._candidate = None
-        self._cand_reads = 0
-        self._last_valid_fen = None
-        self._bad_since = None
-        self._cleared = False
-        self._low_conf = 0
-        self._replan = False
-        self._seq = 0
-        self._last_conf = 0.0
-        self._last_read_emitted = None
-        self._rec_backoff = Backoff()
-        self._detect_ms = 0.0
-        self._detect_method = "-"
-
-        self._settle_prev: Optional[np.ndarray] = None
-        self._settle_since: Optional[float] = None     # monotonic time the current stable run started
-        self._settle_pending = False                   # a change was seen; we are waiting for it to settle
-        self._orient_override_logged = False
-        self._theme_toast_done = False
-        self._pending_fen: Optional[str] = None
-        self._last_perf_skip = 0.0
-        self._read_size_logged = False
-        self._fail_small: Optional[np.ndarray] = None  # last frame that could not be read (no re-scan of it)
-        self._fail_t = -1e9
-        self._quiet_read = False                       # doubtful/forced read: no scan sweep, no orange
-        self._same_reads = 0                           # consecutive reads that only confirmed the old position
-        self.scan_over = None                          # ScanOverlay, wired by bind_scan_overlay()
-        self._moving_since: Optional[float] = None     # board has been changing since (monotonic)
-        self._own_anim_until = 0.0                     # our own sweep is on screen until (only matters if captured)
-        self._last_unsettled_log = 0.0
-        self._qc_bad = False                           # quick_check failing -> persistent red
-        self._read_small: Optional[np.ndarray] = None  # 32x32 of the last ACCEPTED frame
-        self._snapshot_bgr: Optional[np.ndarray] = None
-        self._snapshot_fen: Optional[str] = None
-        self._snapshot_conf: float = 0.0
-        self._snapshot_t0: float = 0.0
-        self._snapshot_placement: Optional[str] = None
-        self._snapshot_geom_ts: Optional[float] = None
-        self.hover_over = None
-        self._clock_bottom_active: Optional[bool] = None
-        self._clock_poll_last = 0.0
-        self._clock_votes = []
-        self._cursor = CursorProbe()                   # global pointer / button state (Windows)
-        self._gate = MoveGate(self._cursor)            # cursor + piece checks in front of the recogniser
-        self._last_gate_log = 0.0
-        self._shots = ShotQueue()                      # fast-play snapshots (one per detected move)
-        self._collector: Optional[ShotCollector] = None
-        self._last_shot_ts = 0.0                       # capture time of the last accepted frame
-        self._deferred_jobs = None                     # engine jobs held while the queue drains
-        self._pending_result: Optional[str] = None     # "1-0" | "0-1" | "1/2-1/2" | "" (clear) requested by the user
-        self._force_read = False                       # Ctrl+R: bypass the settle gate for one read
-        self._reset_request = False                    # Ctrl+Shift+R: reset the tracker and re-baseline
-        self._gap_seen: Optional[str] = None           # placement of a gap that would restart history (needs 2 identical)
-        self._gap_diag_fen: Optional[str] = None
-        self._hold = EngineHold()                      # burst: engine jobs held, newest board analysed once
-        self._save_dirty = False                       # tracker baseline not persisted yet (burst)
-        self._last_stats_log = time.monotonic()
-        self._last_queue_log = 0.0
-        self._repair_memo: Dict[tuple, Optional[str]] = {}
-        self._last_repair_log = 0.0
-
-    # ── control from the UI thread ────────────────────────────────────────────
-    def stop(self):
-        self.running = False
-
-    def set_recorder(self, recorder) -> None:
-        self._recorder = recorder
-
-    def reload_site_profile(self) -> None:
-        self._profile_learner.reset_session()
-        self._profile_settle_seconds = None
-        self._gate.use_pieces = True
-        self._gate.hold_seconds = None
-
-    def _emit_rec(self, status: str, reason: str = "", **extra) -> None:
-        ctx, self._cur_rec_ctx = self._cur_rec_ctx, None
-        if ctx is None or self._recorder is None or not self._recorder.active:
-            return
-        ctx["status"] = status
-        if reason:
-            ctx["reason"] = reason
-        ctx.update(extra)
-        self._recorder.record_event(ctx)
-
-    def bind_scan_overlay(self, overlay) -> None:
-        """Colour of the scanner is driven from here. The overlay lives on the GUI thread, so
-        states travel through a signal (Qt widgets / timers must not be touched from run())."""
-        self.scan_over = overlay
-        if overlay is not None:
-            self.scan_state.connect(overlay.set_state)
-
-    def bind_hover_overlay(self, overlay):
-        """Forward motion state to the hover overlay on the GUI thread."""
-        self.hover_over = overlay
-        if overlay is not None:
-            self.hover_motion.connect(overlay.set_motion)
-
-    def _set_scan_state(self, state: str):
-        if self.scan_over is not None:
-            self.scan_state.emit(state)
-
-    def set_depth(self, depth):
-        depth = int(depth)
-        if depth != self.depth:
-            self.depth = depth
-            self._replan = True
-
-    def refresh(self):
-        """A setting changed (side, flip, ...): re-plan the CURRENT position. No re-scan."""
-        self._replan = True
-
-    def set_turn(self, color: bool):
-        """User declares the side to move for the current position (applied on this thread)."""
-        self._pending_turn = bool(color)
-        self._pending_release = False
-        self._replan = True
-
-    def release_turn(self):
-        """Drop the manual "My turn" override and go back to automatic turn handling."""
-        self._pending_release = True
-        self._pending_turn = None
-        self._replan = True
-
-    def request_redetect(self):
-        self._redetect = True
-
-    def declare_result(self, result: str):
-        """User declares the result of the current position ("" clears the declaration)."""
-        self._pending_result = str(result)
-        self._replan = True
-
-    def request_reread(self):
-        self._force_read = True
-
-    def request_replan(self):
-        self._replan = True
-
-    def request_set_fen(self, fen: str):
-        """User supplies the position: used as the next baseline (a unique legal move from the current one is
-        still recognised as a move)."""
-        self._pending_fen = str(fen)
-        self._replan = True
-
-    def _apply_pending_fen(self):
-        fen, self._pending_fen = self._pending_fen, None
-        if fen is None:
-            return
-        try:
-            b = chess.Board(fen)
-        except Exception:
-            self.toast.emit("Invalid FEN")
-            return
-        placement = b.board_fen()
-        tk = self.tracker
-        mv = find_transition(tk.board, placement) if tk.board is not None and tk.turn_known else None
-        if mv is not None:
-            tr = tk.update(placement)
-        else:
-            nb = b.copy(stack=False)
-            tk.board, tk.turn_known, tk.source, tk.gap_count = nb, True, "manual", 0
-            tk.result, tk.result_fen = "", ""
-            tr = TrackResult(nb.copy(stack=False), None, None, False, True, True, "manual")
-        self._last_valid_fen, self._cur_tr, self._gap_seen = placement, tr, None
-        self._manual_fen = None
-        self._save_tracker()
-        self.log_message.emit(f"[{time.strftime('%H:%M:%S')}] [OVERRIDE] position set from FEN ({tr.source}).")
-        self.toast.emit("Position set")
-        self._publish(tr, reanalysis=False)
-
-    def request_tracker_reset(self):
-        self._reset_request = True
-        self._replan = True
-
-    def _apply_pending_result(self):
-        if self._reset_request:
-            self._reset_request = False
-            self.tracker.reset()
-            self._cur_tr = None
-            self._last_valid_fen = None
-            self._read_small = None
-            self._manual_fen = None
-            self._gap_seen = None
-            self._gate.reset()
-            self.log_message.emit(f"[{time.strftime('%H:%M:%S')}] [OVERRIDE] tracker reset — re-baselining from the image.")
-            self.toast.emit("Tracker reset")
-            return
-        if self._pending_result is None:
-            return
-        res, self._pending_result = self._pending_result, None
-        if not res:
-            if self.tracker.clear_override():
-                self._save_tracker()
-                self.log_message.emit(f"[{time.strftime('%H:%M:%S')}] [OVERRIDE] result cleared.")
-                self.toast.emit("Result cleared")
-            return
-        ok, msg = self.tracker.declare_terminal(res)
-        if not ok:
-            self.toast.emit(msg)
-            self.log_message.emit(f"[{time.strftime('%H:%M:%S')}] {msg}")
-            return
-        self.log_message.emit(f"[{time.strftime('%H:%M:%S')}] [OVERRIDE] result declared {res}"
-                              + (f" — {msg}" if msg else ""))
-        self.toast.emit(f"Result {res}" + (" (no rule makes it drawn)" if msg else ""))
-        self._save_tracker()
-        self._cur_tr = TrackResult(self.tracker.board.copy(stack=False), None, None, False, False,
-                                   False, "result")
-
-    def _nap(self, seconds):
-        end = time.time() + seconds
-        while self.running and time.time() < end:
-            self.msleep(30)
-
-    def _dlog(self, text):
-        if cfg["debug"]:
-            self.log_message.emit(f"[{time.strftime('%H:%M:%S')}] [debug] {text}")
-
-    # ── bad-read bookkeeping (report once) ────────────────────────────────────
-    def _reset_candidate(self):
-        self._candidate, self._cand_reads = None, 0
-
-    def _note_bad(self, log_text, ui_text):
-        self._reset_candidate()
-        self._snapshot_bgr = None
-        self._snapshot_fen = None
-        self._snapshot_placement = None
-        self._snapshot_geom_ts = None
-        now = time.monotonic()
-        if self._bad_since is None:
-            self._bad_since = now
-        if not self._cleared and now - self._bad_since >= CLEAR_GRACE:
-            self._cleared = True
-            self.log_message.emit(f"[{time.strftime('%H:%M:%S')}] {log_text}")
-            self.clear_requested.emit(ui_text)
-            self._last_valid_fen = None
-
-    def _note_good(self):
-        self._bad_since = None
-        self._cleared = False
-        self._rec_backoff.ok()
-
-    def _recog_failure(self, log_text, ui_text) -> float:
-        self.frame_scanned.emit(False)
-        self._set_scan_state("failed")
-        self._settle_pending = True                  # capture / predict error: retry after a settle window
-        _first, delay = self._rec_backoff.fail()
-        self._note_bad(log_text, ui_text)            # logs/reports once after the grace period
-        return delay
-
-    # ── orientation ───────────────────────────────────────────────────────────
-    def _update_orientation(self, est):
-        bb, conf = est
-        if bb is None:
-            return
-        v = (1.0 if bb else -1.0) * conf
-        self._orient_score = v if self._orient_n == 0 else 0.6 * self._orient_score + 0.4 * v
-        self._orient_n += 1
-        self._orient_conf = abs(self._orient_score)
-
-    def _detected_bb(self) -> Optional[bool]:
-        fo = cfg["force_orientation"]
-        if fo in ("white_bottom", "black_bottom"):          # user pinned the orientation: no image opinion
-            if not self._orient_override_logged:
-                self._orient_override_logged = True
-                self.log_message.emit(f"[{time.strftime('%H:%M:%S')}] [OVERRIDE] orientation forced to {fo}")
-            return fo == "black_bottom"
-        if self._orient_n == 0 or abs(self._orient_score) < 0.25:
-            return None
-        return self._orient_score > 0
-
-    def _effective_bb(self) -> bool:
-        det = self._detected_bb()
-        return bool(det if det is not None else False)
-
-    # ── board detection / geometry ────────────────────────────────────────────
-    def _probe_bbox(self, predictor, bgr):
-        """Once: does chessvision expose a board box?  (assumption check, see header)."""
-        self._bbox_checked = True
-        try:
-            pred = predictor.predict(bgr_to_pil(bgr))
-            h, w = bgr.shape[:2]
-            seeds = parse_bbox_candidates(pred, w, h) + parse_bbox_candidates(predictor, w, h)
-            self._bbox_seeds = seeds
-            self.log_message.emit("chessvision exposes a board box; using it as a seed."
-                                  if seeds else
-                                  "chessvision exposes no board box; using OpenCV grid detection.")
-        except Exception as exc:
-            self.log_message.emit(f"chessvision bbox probe failed: {exc}")
-
-    def _detect_board(self, sct, predictor) -> bool:
-        t0 = time.perf_counter()
-        rx, ry, rw, rh = self._region_phys
-        try:
-            bgr = shot_to_bgr(sct.grab({"left": rx, "top": ry, "width": rw, "height": rh}))
-        except Exception as exc:
-            _f, delay = self._rec_backoff.fail()
-            if self._rec_backoff.count == 1:
-                self.log_message.emit(f"Capture failed: {exc}")
-            self._nap(delay)
-            return False
-        t_cap = time.perf_counter()
-
-        hint = None
-        if self._geom is not None:
-            px, py, ps, _ = self._geom.physical
-            hint = (px - rx, py - ry, ps)
-        if not self._bbox_checked and self._geom is None:
-            self._probe_bbox(predictor, bgr)
-        seeds = self._bbox_seeds if self._geom is None else ()
-        res = BoardDetector.detect(bgr, hint, seeds)
-        t_det = time.perf_counter()
-        self._last_detect_t = time.monotonic()
-        self._last_refine_t = self._last_detect_t
-        self._redetect = False
-        self._detect_ms = (t_det - t_cap) * 1000.0
-        self._dlog(f"capture {(t_cap - t0) * 1000:.0f} ms, detect {self._detect_ms:.0f} ms "
-                   f"-> {'none' if res is None else res.method}")
-
-        if res is None:
-            self._geom = None
-            self._snapshot_bgr = None
-            self._snapshot_fen = None
-            self._snapshot_placement = None
-            self._snapshot_geom_ts = None
-            self._set_scan_state("nobard")           # stays red until a board is found again
-            if not self._noboard_reported:
-                self._noboard_reported = True
-                self.log_message.emit("No board found in selection.")
-            self.no_board.emit("No board found in selection")
-            self._nap(NO_BOARD_RETRY)
-            return False
-
-        self._noboard_reported = False
-        self._set_scan_state("idle")
-        self._detect_method = res.method
-        box = snap_board_edges(bgr, (res.x, res.y, res.s))
-        if box != (res.x, res.y, res.s):
-            self._dlog(f"board edges snapped {(res.x, res.y, res.s)} -> {box}")
-        geom = make_geometry(self._region_phys, box, self.dpr, res.method, res.score)
-        if self._geom is not None and geom.close_to(self._geom):
-            # Do NOT adopt the drifted rect. Reuse the prior logical and physical rect exactly.
-            old = self._geom
-            geom = BoardGeometry(old.logical, old.physical, old.square_logical,
-                                 old.square_physical, old.dpr, old.method, time.time(), old.score)
-            self._geom = geom
-            return True
-        self._snapshot_bgr = None
-        self._snapshot_fen = None
-        self._snapshot_placement = None
-        self._snapshot_geom_ts = None
-        self._geom = geom
-        self._base_score = None
-        self._geom_fail = 0
-        self._gate.reset()
-        self._gate.use_pieces = True
-        self._gate.hold_seconds = None
-        self._profile_learner.reset_session()
-        self._profile_settle_seconds = None
-        self._shots.clear()
-        self.geometry_ready.emit(geom)
-        if self._recorder is not None and self._recorder.active:
-            self._recorder.write_meta(geom)
-        if not self._startup_frame_sent:
-            bx, by, bs = box
-            intro = np.ascontiguousarray(bgr[by:by + bs, bx:bx + bs])
-            if intro.size:
-                self._startup_frame_sent = True
-                self.startup_frame.emit(intro)
-        self.log_message.emit(
-            f"[{time.strftime('%H:%M:%S')}] Board {geom.method}: logical={geom.logical} "
-            f"physical={geom.physical} square={geom.square_logical:.1f}px dpr={geom.dpr:g}")
-        return True
-
-    # ── main loop ─────────────────────────────────────────────────────────────
-    def run(self):
-        try:
-            if self._predictor_override is not None:
-                predictor = self._predictor_override
-            else:
-                if not predictor_loaded():
-                    self.phase_changed.emit("loading")
-                predictor = get_predictor()
-        except Exception as exc:
-            self.log_message.emit(f"chessvision failed to load: {exc}")
-            self.read_rejected.emit("chessvision failed to load (see log).")
-            self.phase_changed.emit("error")
-            return
-        self._stored = TrackerStore.load()
-        self.phase_changed.emit("scanning")
-        mss_factory = self._frame_source_factory or getattr(mss, "MSS", None) or mss.mss
-        try:
-            with mss_factory() as sct:
-                self._collector = ShotCollector(self)
-                self._collector.start()
-                while self.running:
-                    if self._geom is None or self._redetect:
-                        if not self._detect_board(sct, predictor):
-                            continue
-                    self._poll_clock_regions(sct)
-                    self._apply_pending_turn()
-                    self._apply_pending_result()
-                    self._apply_pending_fen()
-                    self._flush_deferred()
-                    if self._replan and self._cur_tr is not None and not (
-                            cfg["fast_queue"] and self._shots.pending()):
-                        self._replan = False
-                        self._publish(self._cur_tr, reanalysis=True)
-                    delay = self._cycle(sct, predictor)
-                    self._nap(delay)
-        except Exception as exc:
-            self.log_message.emit(f"Analyzer failed: {exc}\n{traceback.format_exc(limit=3)}")
-        finally:
-            if self._collector is not None:
-                self._collector.halt()
-            self.worker.submit([])
-
-    def _clock_region_physical(self, rect):
-        if not rect: return None
-        if isinstance(rect, str):
-            try: rect=tuple(int(v) for v in rect.split(","))
-            except Exception: return None
-        x,y,w,h=rect; dpr=self.dpr
-        return (int(round(x*dpr)),int(round(y*dpr)),int(round(w*dpr)),int(round(h*dpr)))
-
-    def _poll_clock_regions(self, sct):
-        top=self._clock_region_physical(cfg["clock_top"]); bottom=self._clock_region_physical(cfg["clock_bottom"])
-        if not top or not bottom: return
-        now=time.monotonic()
-        if now-self._clock_poll_last<0.12: return
-        self._clock_poll_last=now
-        try:
-            def white_ratio(rect):
-                shot=np.asarray(sct.grab({"left":rect[0],"top":rect[1],"width":rect[2],"height":rect[3]}))[:,:,:3]
-                # MSS gives BGRA; brightness and low chroma isolate the white active-clock background.
-                mx=shot.max(axis=2); mn=shot.min(axis=2)
-                return float(np.mean((mx>215)&((mx-mn)<38)))
-            rt,rb=white_ratio(top),white_ratio(bottom)
-            active=None
-            if rt>0.45 and rt>rb+0.18: active=False # top clock is opponent: not our turn
-            elif rb>0.45 and rb>rt+0.18: active=True # bottom clock is ours
-            self._clock_votes.append(active); self._clock_votes=self._clock_votes[-5:]
-            known=[v for v in self._clock_votes if v is not None]
-            if len(known)>=3 and known[-3:]==[known[-1]]*3:
-                if self._clock_bottom_active!=known[-1]:
-                    self._clock_bottom_active=known[-1]
-                    cfg["clock_turn"]=bool(known[-1])
-                    self.log_message.emit(f"Clock confirms {'YOUR' if known[-1] else 'OPPONENT'} turn (top {rt:.0%}, bottom {rb:.0%}).")
-        except Exception as exc:
-            file_log(f"Clock poll failed: {exc}")
-
-    def _apply_pending_turn(self):
-        """Apply the user's "My turn" declaration to the tracker (on this thread only)."""
-        if self._pending_release:
-            self._pending_release = False
-            self._manual_fen = None
-            if self._cur_tr is not None and self.tracker.source == "manual":
-                self.tracker.source = "history"
-                self._cur_tr = TrackResult(self._cur_tr.board, self._cur_tr.prev_board, None,
-                                           False, False, self._cur_tr.turn_known, "history")
-            return
-        if self._pending_turn is None:
-            return
-        color, self._pending_turn = self._pending_turn, None
-        if self._cur_tr is None or not self.tracker.set_turn(color):
-            return
-        self._manual_fen = self.tracker.board.board_fen()   # override holds until the position changes
-        self.log_message.emit(f"[{time.strftime('%H:%M:%S')}] Side to move set manually: "
-                              f"{'White' if color == chess.WHITE else 'Black'}.")
-        self._save_tracker()
-        b = self.tracker.board
-        self._cur_tr = TrackResult(b.copy(stack=False), self._cur_tr.prev_board, None,
-                                   False, False, True, "manual")
-
-    def _explained_by_one_move(self, placement: str) -> bool:
-        """True when `placement` is exactly one legal move away from the confirmed position."""
-        b = self.tracker.board
-        if b is None:
-            return False
-        try:
-            if self.tracker.turn_known:
-                return find_transition(b, placement) is not None
-            hits = 0
-            for c in (chess.WHITE, chess.BLACK):
-                t = b.copy(stack=False)
-                t.turn = c
-                t.ep_square = None
-                hits += find_transition(t, placement) is not None
-            return hits == 1
-        except Exception:
-            return False
-
-    def _can_redetect(self) -> bool:
-        return time.monotonic() - self._last_detect_t >= REDETECT_MIN_GAP
-
-    def _flush_deferred(self):
-        """During a burst no engine job runs. Once the queue is empty and idle, the newest position is
-        re-published (arrows + eval + engine jobs) exactly once, and the tracker baseline is persisted."""
-        pending = self._shots.pending()
-        if self._hold.release(pending, self._shots.idle_for()):
-            self._deferred_jobs = None
-            self._replan = True                          # next loop: _publish(newest, reanalysis) -> one Job set
-            self.queue_drained.emit()
-        if self._save_dirty and not pending:
-            self._save_dirty = False
-            self._save_tracker()
-        if cfg["debug"]:
-            now = time.monotonic()
-            if now - self._last_stats_log >= SHOT_STATS_PERIOD:
-                self._last_stats_log = now
-                if any(self._shots.stats.values()):
-                    self.log_message.emit(f"[{time.strftime('%H:%M:%S')}] {self._shots.stats_line()}")
-
-    def _cycle(self, sct, predictor) -> float:
-        if cfg["fast_queue"] and self._shots.pending():      # lagging behind a fast game: catch up in order
-            d = self._cycle_queued(sct, predictor)
-            if d is not None:
-                return d
-        geom = self._geom
-        T0 = time.perf_counter()
-        x, y, w, h = geom.physical
-        try:
-            bgr = shot_to_bgr(sct.grab({"left": x, "top": y, "width": w, "height": h}))
-        except Exception as exc:
-            return self._recog_failure(f"Capture failed: {exc}", "Could not capture the screen.")
-        T1 = time.perf_counter()
-        t_cap = time.monotonic()
-        if cfg["fast_queue"] and self._shots.pending():      # snapshots queued meanwhile are older: read those first
-            return 0.0
-
-        # still exactly the board?  (moved / resized / covered)
-        ok, gscore = BoardDetector.quick_check(bgr, self._base_score)
-        if self._base_score is None and ok:
-            self._base_score = gscore
-        if not ok:
-            self._geom_fail += 1
-            self._qc_bad = True
-            self._set_scan_state("nobard")           # board moved away / covered: red until it is back
-            if self._geom_fail >= 2 and self._can_redetect():
-                self._redetect = True
-                return 0.0
-        else:
-            self._geom_fail = 0
-            if self._qc_bad:
-                self._qc_bad = False
-                self._set_scan_state("idle")
-            prof = self._profile_learner.on_board_frame(bgr, self._gate)
-            if prof is not None:
-                self._profile_settle_seconds = prof.settle_seconds
-                self.log_message.emit(
-                    f"[{time.strftime('%H:%M:%S')}] [CALIB] applied profile '{prof.name}' "
-                    f"(pieces={prof.use_pieces}, settle={prof.settle_seconds:.3f}s)")
-                self.toast.emit(f"Calibration loaded: {prof.name}")
-        T2 = time.perf_counter()
-
-        # ── settle gate: only recognise once the board has stopped changing ──────
-        # (a failed quick_check keeps its red state: the gate does not overwrite it)
-        def gate_state(state):
-            if ok:
-                self._set_scan_state(state)
-
-        now = time.monotonic()
-        if now < self._own_anim_until:               # our own sweep is in the capture: don't judge it
-            return SETTLE_NAP
-        small = settle_pixels(bgr)
-        moved = squares_moved(self._settle_prev, small)
-        self._settle_prev = small
-        if self.hover_over is not None:
-            self.hover_motion.emit(moved > 0, bgr if moved > 0 else None)
-        force = False
-        user_force = self._force_read                # Ctrl+R: one read right now, no settle / gate / cache
-        if user_force:
-            self._force_read = False
-            force = True
-            self._moving_since = self._settle_since = None
-            self._settle_pending = False
-            self._snapshot_t0 = -1e9                 # do not reuse the validated snapshot
-            self._candidate = None
-        if moved > 0 and not user_force:             # something is still moving on the board
-            if self._moving_since is None:
-                self._moving_since = now
-            if now - self._moving_since < SETTLE_MAX_WAIT * min(4, 1 + self._same_reads):
-                self._settle_since = None
-                self._settle_pending = True
-                gate_state("idle")                   # blue: nothing to do, board is in motion
-                return SETTLE_NAP
-            # never settles (ambient animation, or our own overlay visible to the capture)
-            force = True
-            self._moving_since = None
-            self._settle_pending = False
-            self._settle_since = None
-            if now - self._last_unsettled_log > 30.0:
-                self._last_unsettled_log = now
-                self.log_message.emit(f"[{time.strftime('%H:%M:%S')}] Board did not settle "
-                                      f"({moved} squares still changing) - reading anyway.")
-        else:
-            self._moving_since = None
-        if not force:
-            if self._settle_pending:
-                if self._settle_since is None:
-                    self._settle_since = now
-                settle_sec = (self._profile_settle_seconds if self._profile_settle_seconds is not None
-                              else SETTLE_SECONDS)
-                if now - self._settle_since < settle_sec:
-                    return SETTLE_NAP                # (orange is reserved for a real recognition)
-                # stable long enough - fall through to recognition
-                self._last_settle_elapsed = now - self._settle_since
-                self._settle_pending = False
-                self._settle_since = None
-            elif self._candidate is None and self.tracker.gap_count == 0:
-                return POLL_WATCH                    # nothing changed, nothing pending
-            # else: a debounce run / held gap is still being confirmed -> keep reading the
-            # (unchanged) board, otherwise cfg["debounce"] > 1 could never be reached.
-
-        # settled, but pixel-identical to the frame we already accepted: nothing to read
-        if (not user_force and cfg["perf_skip_identical"] and self._candidate is None
-                and self.tracker.gap_count == 0
-                and self._last_valid_fen is not None and self._read_small is not None
-                and squares_moved(self._read_small, small) == 0):
-            if cfg["debug"] and now - self._last_perf_skip > 5.0:
-                self._last_perf_skip = now
-                self._dlog("[PERF] recognition skipped (identical frame)")
-            gate_state("idle")
-            return POLL_WATCH
-
-        # ── movement gate: the board changed and settled - but is it a COMPLETED piece move? ──
-        # (cursor check, piece-hover check, "something left a square and arrived on another").
-        # Nothing is recognised, no FEN is made and the engine is not touched until it is.
-        self._quiet_read = bool(force) and not user_force
-        self._last_gate_info = (True, bool(force), "forced" if force else "bypass")
-        if (cfg["move_gate"] and not force and self._candidate is None and self.tracker.gap_count == 0
-                and self._gate.has_baseline()):
-            gv = self._gate.check(small, bgr, geom.physical, now)
-            self._last_gate_info = (bool(gv.go), bool(gv.forced), str(gv.reason))
-            if not gv.go:
-                self._settle_pending = True          # keep watching; re-check after a fresh settle window
-                self._settle_since = None
-                gate_state("idle")
-                if cfg["debug"] and now - self._last_gate_log > 2.0:
-                    self._last_gate_log = now
-                    self._dlog(f"gate HOLD: {gv.reason}")
-                return SETTLE_NAP
-            if gv.forced:
-                self._quiet_read = True
-                self._dlog(f"gate forced through: {gv.reason}")
-
-        return self._recognise_and_confirm(sct, predictor, bgr, small, gscore, T0, T1, T2, t_cap)
-
-    def _cycle_queued(self, sct, predictor) -> Optional[float]:
-        """Read the oldest queued snapshot (already settled by the collector) through the same
-        recognise -> validate -> track -> publish path as a live frame."""
-        shot = self._shots.pop()
-        if shot is None:
-            return None
-        ts, bgr = shot.ts, shot.bgr
-        if ts <= self._last_shot_ts:
-            self._shots.note("skipped")
-            return 0.0                                      # older than a frame we already accepted
-        small = shot.small if shot.small is not None else settle_pixels(bgr)
-        if self._read_small is not None and squares_moved(self._read_small, small) == 0:
-            self._shots.note("skipped")
-            return 0.0                                      # same picture as the accepted frame
-        self._shots.note("replayed")
-        if shot.verdict is not None:
-            self._last_gate_info = (bool(shot.verdict.go), bool(shot.verdict.forced), str(shot.verdict.reason))
-        else:
-            self._last_gate_info = (True, False, "queued")
-        n = len(self._shots)
-        now = time.monotonic()
-        if n >= 1 and now - self._last_queue_log > 4.0:
-            self._last_queue_log = now
-            self.log_message.emit(f"[{time.strftime('%H:%M:%S')}] Fast play: {n + 1} board snapshots "
-                                  f"queued — reading them in order.")
-        t = time.perf_counter()
-        delay = self._recognise_and_confirm(sct, predictor, bgr, small, float(self._base_score or 0.0),
-                                            t, t, t, ts, queued=True)
-        return 0.0 if self._shots.pending() else delay
-
-    def _read_image(self, bgr: np.ndarray) -> np.ndarray:
-        """Recognition works on a smaller copy of the crop (512..720 px); capture and detection stay full size."""
-        if not cfg["perf_downscale"] or self._geom is None:
-            return bgr
-        h, w = bgr.shape[:2]
-        side = min(h, w)
-        target = min(720, max(512, int(self._geom.square_physical * 4)))
-        if side <= target * 1.15:
-            return bgr
-        f = target / float(side)
-        out = cv2.resize(bgr, (max(1, int(w * f)), max(1, int(h * f))), interpolation=cv2.INTER_AREA)
-        if not self._read_size_logged:
-            self._read_size_logged = True
-            self.log_message.emit(f"[{time.strftime('%H:%M:%S')}] [PERF] reading boards at {out.shape[1]}x{out.shape[0]} "
-                                  f"(capture {w}x{h}).")
-        return out
-
-    def _repair_noisy_read(self, rb, placement) -> Optional[str]:
-        base = self.tracker.board
-        key = (placement, base.board_fen() if base is not None else "")
-        if key in self._repair_memo:
-            fixed = self._repair_memo[key]
-        else:
-            fixed = repair_noisy_read(rb, base)
-            if len(self._repair_memo) > 32:
-                self._repair_memo.clear()
-            self._repair_memo[key] = fixed
-        now = time.monotonic()
-        if fixed is not None and now - self._last_repair_log > 5.0:
-            self._last_repair_log = now
-            self.log_message.emit(f"[{time.strftime('%H:%M:%S')}] Read was illegal (an arrow or highlight "
-                                  f"on the board?) — matched the nearest legal position instead.")
-        return fixed
-
-    def _recognise_and_confirm(self, sct, predictor, bgr, small, gscore, T0, T1, T2, cap_ts,
-                               queued=False) -> float:
-        # ── recognition: reuse the validated snapshot while this candidate/geometry is stable ──
-        T2r = time.perf_counter()
-        now = time.monotonic()
-        cache_valid = (
-            not queued
-            and self._snapshot_fen is not None
-            and self._snapshot_placement == self._candidate
-            and now - self._snapshot_t0 < SNAPSHOT_FRESHNESS
-            and self._geom is not None
-            and self._geom.timestamp == self._snapshot_geom_ts
-        )
-        if cache_valid:
-            fen, conf = self._snapshot_fen, self._snapshot_conf
-            self._dlog(f"snapshot hit ({now - self._snapshot_t0:.1f}s old)")
-        else:
-            if (not queued and self._fail_small is not None and now - self._fail_t < FAIL_BACKOFF
-                    and squares_moved(self._fail_small, small) == 0):
-                return POLL_PENDING                  # same unreadable picture: do not scan it again
-            if not self._quiet_read or queued:
-                self.scan_started.emit()
-                self._set_scan_state("scanning")
-            if self._recorder is not None and self._recorder.active:
-                self._rec_frame_idx += 1
-                self._recorder.record_frame(self._rec_frame_idx, bgr)
-                self._cur_rec_ctx = {
-                    "kind": "frame",
-                    "frame_idx": self._rec_frame_idx,
-                    "gate_go": self._last_gate_info[0],
-                    "gate_forced": self._last_gate_info[1],
-                    "gate_reason": self._last_gate_info[2],
-                    "queued": bool(queued),
-                }
-            else:
-                self._cur_rec_ctx = None
-            _t_rec = time.perf_counter()
-            try:
-                work = self._read_image(bgr)
-                try:
-                    prediction = predictor.predict(bgr_to_pil(work))
-                except Exception:
-                    if work is bgr:
-                        raise
-                    prediction = predictor.predict(bgr_to_pil(bgr))      # downscaled read failed: full size
-                fen = prediction.fen
-                conf = float(prediction.confidence)
-                if self._cur_rec_ctx is not None:
-                    self._cur_rec_ctx["fen"] = str(fen)
-                    self._cur_rec_ctx["confidence"] = conf
-                if cfg["perf_log"]:
-                    file_log(f"[PERF] recognition {1000 * (time.perf_counter() - _t_rec):.0f} ms "
-                             f"({work.shape[1]}x{work.shape[0]})")
-            except Exception as exc:
-                self._emit_rec("rejected", reason=f"Recognition failed: {exc}")
-                return self._recog_failure(f"Recognition failed: {exc}", "Could not read board.")
-            # The FEN itself is stored only after all validation checks below pass.
-            self._snapshot_t0 = now
-        T3 = time.perf_counter()
-
-        if conf < cfg["min_conf"] / 100.0:
-            self._emit_rec("rejected", reason="low_conf")
-            self.frame_scanned.emit(False)
-            self._set_scan_state("failed")
-            self._fail_small, self._fail_t = small, time.monotonic()
-            self._settle_pending = True             # keep retrying (feeds the low-conf redetect)
-            self._low_conf += 1
-            if self._low_conf >= 3 and self._can_redetect():
-                self._low_conf = 0
-                self._redetect = True               # confidence dropped: maybe the board moved
-            self._note_bad(f"Low confidence ({conf:.0%}).", "Low confidence — arrows hidden.")
-            return POLL_PENDING
-        self._low_conf = 0
-
-        try:
-            rb = chess.Board(fen)
-        except Exception as exc:
-            self._emit_rec("rejected", reason="bad_fen")
-            self.frame_scanned.emit(False)
-            self._set_scan_state("failed")
-            self._fail_small, self._fail_t = small, time.monotonic()
-            self._note_bad(f"Rejected (bad FEN): {exc}", "Unreadable position.")
-            return POLL_PENDING
-        placement = rb.board_fen()
-        if placement == EMPTY_PLACEMENT:
-            self._emit_rec("rejected", reason="empty_board")
-            self.frame_scanned.emit(False)
-            self._set_scan_state("failed")
-            self._fail_small, self._fail_t = small, time.monotonic()
-            self._note_bad("Board is empty.", "Board is empty — arrows hidden.")
-            return POLL_PENDING
-        repaired = False
-        if (int(rb.status()) & ~int(_STRUCT_BAD | chess.STATUS_OPPOSITE_CHECK
-                                    | chess.STATUS_IMPOSSIBLE_CHECK
-                                    | chess.STATUS_TOO_MANY_CHECKERS)) != 0 \
-                or not position_is_legal(board_from_placement(placement)):
-            fixed = self._repair_noisy_read(rb, placement)
-            if fixed is None:
-                self._emit_rec("rejected", reason="illegal_position")
-                self.frame_scanned.emit(False)
-                self._set_scan_state("failed")
-                self._fail_small, self._fail_t = small, time.monotonic()
-                self._note_bad(f"Invalid position: {fen}",
-                               "Illegal position — is something drawn on the board?")
-                return POLL_PENDING
-            placement, repaired = fixed, True
-
-        # Cache the accepted predictor read so the next few cycles are free; never cache a
-        # rejected FEN or extend freshness just because a cached FEN was reused.
-        if not cache_valid and not repaired:
-            self._snapshot_bgr = bgr.copy()
-            self._snapshot_fen = fen
-            self._snapshot_conf = conf
-            self._snapshot_placement = placement
-            self._snapshot_t0 = time.monotonic()
-            self._snapshot_geom_ts = self._geom.timestamp if self._geom is not None else None
-
-        self._fail_small = None
-        self.frame_scanned.emit(True)
-        self._note_good()
-        self._last_conf = conf
-
-        if cfg["debug"]:
-            self.debug_updated.emit({
-                "conf": conf, "placement": placement,
-                "t_capture": (T1 - T0) * 1000, "t_validate": (T2 - T1) * 1000,
-                "t_recognise": (T3 - T2r) * 1000, "t_cycle": (T3 - T0) * 1000,
-                "detect_method": self._detect_method, "detect_ms": self._detect_ms,
-                "grid_score": gscore, "scan_time": time.strftime("%H:%M:%S"),
-            })
-            self._dlog(f"scan capture {(T1 - T0) * 1000:.0f} ms, validate {(T2 - T1) * 1000:.0f} ms, "
-                       f"recognise {(T3 - T2r) * 1000:.0f} ms, conf {conf:.0%}")
-
-        if placement == self._last_valid_fen:
-            self._emit_rec("unchanged", placement=placement)
-            self._reset_candidate()
-            self.tracker.gap_count = 0              # the read is back on the baseline: gaps not consecutive
-            self._set_scan_state("idle")            # nothing new: back to blue
-            self._read_small = small
-            self._gate.resolve_forced(False)        # the doubtful change was only cosmetic: gate was right
-            self._same_reads += 1
-            self._gate.set_baseline(small, bgr)
-            self._last_shot_ts = max(self._last_shot_ts, cap_ts)
-            if time.monotonic() - self._last_refine_t > REFINE_PERIOD and self._can_redetect():
-                self._redetect = True               # periodic "did the board move?" check
-            return POLL_WATCH
-
-        if placement == self._candidate:
-            self._cand_reads += 1
-        else:
-            self._candidate, self._cand_reads = placement, 1
-        need = int(cfg["debounce"])
-        if need > 1 and self._explained_by_one_move(placement):
-            need = 1                                  # one legal move from the confirmed position: no waiting
-        if self._cand_reads < need:
-            self._emit_rec("debounce", placement=placement)
-            return POLL_PENDING                       # waiting for a move to be confirmed
-
-        self._reset_candidate()
-        self._read_small = small
-        self._same_reads = 0
-        self._gate.set_baseline(small, bgr)
-        self._last_shot_ts = max(self._last_shot_ts, cap_ts)
-        self._confirm(sct, placement, conf, bgr)
-        if self.tracker.gap_count == 0:
-            self._set_scan_state("confirmed")       # position accepted: green success pop
-        return POLL_WATCH
-
-    # ── confirmed position ────────────────────────────────────────────────────
-    def _try_restore(self, placement: str):
-        """First confirmed placement equals the persisted one -> take its turn (source "persisted")."""
-        st, self._stored = self._stored, None
-        if (st is not None and self.tracker.board is None and st.placement == placement and st.result
-                and st.turn is None):
-            b = board_from_placement(placement)
-            self.tracker.board, self.tracker.turn_known, self.tracker.source = b, False, "result"
-            self.tracker.result, self.tracker.result_fen = st.result, placement
-            self.log_message.emit(f"[{time.strftime('%H:%M:%S')}] [OVERRIDE] result {st.result} restored "
-                                  f"from the previous session.")
-            return
-        if st is None or self.tracker.board is not None or st.placement != placement \
-                or st.turn is None:
-            return
-        b = board_from_placement(placement, st.turn)
-        if not _status_ok(b):
-            return
-        self.tracker.board, self.tracker.turn_known, self.tracker.source = b, True, "persisted"
-        self.log_message.emit(f"[{time.strftime('%H:%M:%S')}] Turn restored from the previous "
-                              f"session ({'White' if st.turn == chess.WHITE else 'Black'} to move).")
-
-    def _save_tracker(self):
-        b = self.tracker.board
-        if b is None:
-            return
-        try:
-            TrackerStore(b.board_fen(), b.turn if self.tracker.turn_known else None,
-                         self.tracker.source, b.ply(), time.time(),
-                         self.tracker.result if self.tracker.result_fen == b.board_fen() else "").save()
-        except Exception as exc:
-            self._dlog(f"tracker save failed: {exc}")
-
-    # ── confirmed position ────────────────────────────────────────────────────
-    def _confirm(self, sct, placement, conf, bgr):
-        self._try_restore(placement)
-        tk = self.tracker
-        if tk.result and placement != tk.result_fen:           # the board moved on (new game / takeback)
-            tk.clear_override()
-            self.log_message.emit(f"[{time.strftime('%H:%M:%S')}] [OVERRIDE] result cleared — the position changed.")
-        repaired, prev_gap = False, tk.gap_count
-        if tk.board is not None and not tk.result and not tk.explains(placement):
-            # 1) repair BEFORE the gap counter moves: nearest legal position (baseline / next plies)
-            fixed = self._repair_noisy_read(board_from_placement(placement), placement)
-            if fixed is not None and fixed != placement and tk.explains(fixed):
-                self.log_message.emit(f"[{time.strftime('%H:%M:%S')}] [GAP] repaired read: "
-                                      + "; ".join(diff_squares(fixed, placement)[:4]))
-                placement, repaired = fixed, True
-            else:
-                # 2) diagnosis (once per distinct read): which squares differ, nearest legal moves
-                if placement != self._gap_diag_fen:
-                    self._gap_diag_fen = placement
-                    for line in describe_gap(tk.board, placement):
-                        self.log_message.emit(f"[{time.strftime('%H:%M:%S')}] {line}")
-                # 3) a read that would RESTART history must be seen twice in a row, identical
-                if tk.gap_count >= GAP_RESET_LIMIT - 1 and placement != self._gap_seen:
-                    self._gap_seen = placement
-                    self.log_message.emit(f"[{time.strftime('%H:%M:%S')}] [GAP] waiting for the same read "
-                                          f"twice before restarting history.")
-                    self._emit_rec("gap_wait", placement=placement)
-                    return
-        tr = self.tracker.update(placement)
-        if repaired:
-            tk.gap_count = max(0, prev_gap - 1)                 # one jittery frame must not accumulate
-        if not tr.gap:
-            self._gap_seen = None
-        if self._gate.forced_pending and self._gate.resolve_forced(tr.move is not None and not tr.gap):
-            self.log_message.emit(f"[{time.strftime('%H:%M:%S')}] Move gate: the piece check kept doubting real "
-                                  f"moves on this board theme - using the cursor checks only.")
-            if not self._theme_toast_done:
-                self._theme_toast_done = True
-                self.toast.emit("Theme detected — piece check off, cursor checks remain.")
-        if not tr.gap and tr.move is not None:
-            created_prof = self._profile_learner.on_confirmed_move(bgr, self._last_settle_elapsed, self._gate)
-            if created_prof is not None:
-                self._profile_settle_seconds = created_prof.settle_seconds
-                self.log_message.emit(
-                    f"[{time.strftime('%H:%M:%S')}] [CALIB] saved profile '{created_prof.name}' "
-                    f"(pieces={created_prof.use_pieces}, settle={created_prof.settle_seconds:.3f}s)")
-                self.toast.emit(f"Calibration saved: {created_prof.name}")
-        if (cfg["auto_declare_mate"] and not tr.gap and tr.turn_known and not self.tracker.result
-                and tr.board.is_checkmate()):
-            res = "1-0" if tr.board.turn == chess.BLACK else "0-1"
-            ok, _m = self.tracker.declare_terminal(res)
-            if ok:
-                self.log_message.emit(f"[{time.strftime('%H:%M:%S')}] [MATE] auto-declared {res}")
-                self.toast.emit(f"Checkmate — {res}")
-        held = tr.gap and self.tracker.gap_count > 0   # unexplained read: last good baseline kept
-        if not held:
-            self._last_valid_fen = placement            # (a held gap is re-read until it settles)
-            self._cur_tr = tr
-        if tr.gap or not (cfg["fast_queue"] and self._shots.pending()):
-            self._save_tracker()                        # (during a burst: once, when the queue has drained)
-        else:
-            self._save_dirty = True
-        read_board = board_from_placement(placement) if held else tr.board
-        _t_or = time.perf_counter()
-        self._update_orientation(estimate_orientation(bgr, read_board))
-        if cfg["perf_log"]:
-            file_log(f"[PERF] orientation {1000 * (time.perf_counter() - _t_or):.1f} ms")
-        if placement != self._last_read_emitted:
-            self._last_read_emitted = placement
-            self.position_read.emit({"fen": read_board.fen(), "confidence": conf})
-        if tr.gap:
-            if held:
-                self.log_message.emit(f"[{time.strftime('%H:%M:%S')}] Read not explained by one legal "
-                                      f"move ({self.tracker.gap_count}/{GAP_RESET_LIMIT}) — "
-                                      f"keeping the last position.")
-                self._emit_rec("gap_held", placement=placement, tracker_gap=True, gap_count=self.tracker.gap_count)
-                return
-            self.log_message.emit(f"[{time.strftime('%H:%M:%S')}] Position changed by more than "
-                                  f"one legal move — history restarted.")
-        self._publish(tr, reanalysis=not tr.changed)
-        if tr.changed and cfg["debug"] and cfg["debug_frames"]:
-            self._save_debug_frames(sct, bgr, tr.board)
-
-    def _publish(self, tr: TrackResult, reanalysis: bool):
-        """Decide what to show, build the event, submit the (at most two) engine jobs."""
-        self._seq += 1
-        board = tr.board
-        override = cfg["side"]
-        bb = self._effective_bb()
-        det = self._detected_bb()
-        if override == "white":
-            my_color = chess.WHITE
-        elif override == "black":
-            my_color = chess.BLACK
-        else:
-            my_color = chess.BLACK if bb else chess.WHITE
-        # Flip is a player-color toggle only; it does not change board orientation.
-        if cfg["flip"]:
-            my_color = not my_color
-        if override != "auto" or det is not None:
-            self._last_known_my_color = my_color       # a colour backed by an actual opinion
-        manual = False
-        if self._manual_fen is not None:
-            if board.board_fen() == self._manual_fen:
-                manual = True
-            else:
-                self._manual_fen = None                 # a move happened: automatic handling resumes
-        clock_bottom = None if manual else self._clock_bottom_active
-        if override == "auto" and clock_bottom is not None:
-            clock_turn_color = my_color if clock_bottom else (not my_color)
-            if clock_turn_color != board.turn:
-                board = board.copy(stack=False); board.turn = clock_turn_color; board.ep_square = None
-            source = "clock"
-        if tr.turn_known:
-            self._last_good_turn = board.turn
-
-        arrow_board: Optional[chess.Board] = None
-        message, source = "", tr.source
-        if manual:
-            # "My turn" beats clock / orientation / opponent-move handling for this position
-            arrow_board = board.copy(stack=False)
-            arrow_board.turn = my_color
-            arrow_board.ep_square = None
-            source = "manual"
-        elif override != "auto":
-            arrow_board = board.copy(stack=False)
-            if arrow_board.turn != my_color:
-                arrow_board.turn = my_color
-                arrow_board.ep_square = None
-            source = "override"
-        elif clock_bottom is not None:
-            arrow_board = board.copy(stack=False)
-            arrow_board.turn = my_color if clock_bottom else (not my_color)
-            arrow_board.ep_square = None
-            source = "clock"
-        elif tr.turn_known:
-            if board.turn == my_color or cfg["show_opponent"]:
-                arrow_board = board.copy(stack=False)
-            else:
-                message = "Opponent to move — no arrows."
-        else:
-            # turn not proven: never give up on one failed frame -> sticky fallback chain
-            forced: Optional[bool] = None
-            if self._orient_n > 0:                      # a) image orientation opinion exists
-                forced, source = my_color, "orientation"
-            elif self._last_known_my_color is not None:  # b) last colour we were sure about
-                forced, source = self._last_known_my_color, "sticky"
-            elif self._last_good_turn is not None:       #    ... or the last proven side to move
-                forced, source = self._last_good_turn, "sticky"
-            if forced is not None:
-                arrow_board = board.copy(stack=False)
-                if arrow_board.turn != forced:
-                    arrow_board.turn = forced
-                    arrow_board.ep_square = None
-            else:                                       # c) nothing to lean on
-                message = "Turn unclear — press My turn, or wait for a move."
-
-        terminal = False
-        if arrow_board is not None:
-            if not _status_ok(arrow_board):
-                who = "White" if arrow_board.turn == chess.WHITE else "Black"
-                self.read_rejected.emit(f"Illegal with {who} to move.")
-                message, arrow_board = f"Illegal with {who} to move.", None
-            elif arrow_board.is_game_over():
-                terminal, message, arrow_board = True, "Game over in this position.", None
-
-        declared = self.tracker.result if (self.tracker.result
-                                           and board.board_fen() == self.tracker.result_fen) else ""
-        if declared:
-            terminal, arrow_board = True, None
-            message = f"Result: {declared}"
-        true_terminal_cp = terminal_cp_white(board) if tr.turn_known else None
-        if declared:
-            true_terminal_cp = 1000.0 if declared == "1-0" else (-1000.0 if declared == "0-1" else 0.0)
-        jobs: List[Job] = []
-        depth, mpv = self.depth, int(cfg["multipv"])
-        if arrow_board is not None:
-            jobs.append(Job(self._seq, arrow_board, "arrows", depth, mpv, arrow_board.epd()))
-            if cfg["engine_mode"] == "maia":
-                jobs.append(Job(self._seq, arrow_board.copy(stack=False), "maia_eval",
-                                MAIA_EVAL_DEPTH, 1, arrow_board.epd()))
-        burst = bool(cfg["fast_queue"] and self._shots.pending())
-        if burst:                                        # intermediate ply of a fast game: no engine work
-            arrow_board, jobs, message = None, [], "Fast play — catching up…"
-            self._hold.hold()
-        wants_eval = bool(cfg["log_game"]) and tr.turn_known and true_terminal_cp is None and not burst
-        bar_eval = bool(cfg["show_eval_bar"]) and tr.turn_known and true_terminal_cp is None
-        if not burst and (wants_eval or bar_eval) and (arrow_board is None or arrow_board.epd() != board.epd()):
-            jobs.append(Job(self._seq, board.copy(stack=False), "eval", depth, mpv, board.epd()))
-
-        san = ""
-        if tr.move is not None and tr.prev_board is not None:
-            try:
-                san = tr.prev_board.san(tr.move)
-            except Exception:
-                san = tr.move.uci()
-        ev = PositionEvent(
-            seq=self._seq, board=board.copy(stack=False), placement=board.board_fen(),
-            confidence=self._last_conf, turn_known=tr.turn_known, turn_source=source,
-            my_color=my_color, black_bottom=bb, detected_bb=det, orient_conf=self._orient_conf,
-            orient_source=("image" if det is not None else "default"),
-            move=tr.move, moves_sequence=list(tr.moves_sequence),
-            prev_placement=(tr.prev_board.board_fen() if tr.prev_board else None),
-            gap=tr.gap, changed=tr.changed, reanalysis=reanalysis,
-            wants_arrows=arrow_board is not None, wants_eval=wants_eval,
-            message=message, terminal=terminal, terminal_cp=true_terminal_cp, san=san, result=declared)
-        self._emit_rec(
-            "published",
-            tracker_move=(tr.move.uci() if tr.move is not None else ""),
-            tracker_gap=bool(tr.gap),
-            tracker_source=str(tr.source),
-            published={
-                "seq": int(ev.seq),
-                "placement": str(ev.placement),
-                "turn_known": bool(ev.turn_known),
-                "turn_source": str(ev.turn_source),
-                "move": ev.move.uci() if ev.move is not None else "",
-                "gap": bool(ev.gap),
-                "changed": bool(ev.changed),
-                "wants_arrows": bool(ev.wants_arrows),
-                "result": str(ev.result),
-            },
-        )
-        self.position_confirmed.emit(ev)             # UI first, then the engine jobs
-        self._deferred_jobs = None
-        if not burst:
-            self._hold.dirty = False                 # this event carries the engine jobs: nothing left to release
-        self.worker.submit(jobs)                     # (burst: empty list = cancel the stale analysis, no new job)
-
-    # ── debug frames ──────────────────────────────────────────────────────────
-    def _save_debug_frames(self, sct, bgr, board):
-        try:
-            os.makedirs(DEBUG_DIR, exist_ok=True)
-            stamp = time.strftime("%Y%m%d-%H%M%S") + f"_{int((time.time() % 1) * 1000):03d}"
-            rx, ry, rw, rh = self._region_phys
-            region = shot_to_bgr(sct.grab({"left": rx, "top": ry, "width": rw, "height": rh}))
-            ann = bgr.copy()
-            hh, ww = ann.shape[:2]
-            for i in range(9):
-                cv2.line(ann, (int(i * ww / 8), 0), (int(i * ww / 8), hh), (255, 200, 0), 1)
-                cv2.line(ann, (0, int(i * hh / 8)), (ww, int(i * hh / 8)), (255, 200, 0), 1)
-            flipped = self._effective_bb()
-            for sq in chess.SQUARES:
-                f, r = chess.square_file(sq), chess.square_rank(sq)
-                col, row = (7 - f, r) if flipped else (f, 7 - r)
-                cv2.putText(ann, chess.square_name(sq), (int(col * ww / 8) + 3, int(row * hh / 8) + 12),
-                            cv2.FONT_HERSHEY_SIMPLEX, 0.35, (0, 255, 255), 1)
-            cv2.putText(ann, board.fen(), (4, hh - 6), cv2.FONT_HERSHEY_SIMPLEX, 0.4, (0, 0, 255), 1)
-            cv2.imwrite(os.path.join(DEBUG_DIR, f"{stamp}_region.png"), region)
-            cv2.imwrite(os.path.join(DEBUG_DIR, f"{stamp}_board.png"), bgr)
-            cv2.imwrite(os.path.join(DEBUG_DIR, f"{stamp}_annot.png"), ann)
-            stamps = sorted({os.path.basename(p).split("_")[0] + "_" + os.path.basename(p).split("_")[1]
-                             for p in glob.glob(os.path.join(DEBUG_DIR, "*_board.png"))})
-            for old in stamps[:-DEBUG_KEEP]:
-                for kind in ("region", "board", "annot"):
-                    try:
-                        os.remove(os.path.join(DEBUG_DIR, f"{old}_{kind}.png"))
-                    except OSError:
-                        pass
-            self._dlog(f"saved debug frames {stamp}")
-        except Exception as exc:
-            self._dlog(f"debug frame save failed: {exc}")
-
-
-# ═══════════════════════════════════════════════════════════════════════════════
-#  Game log + accuracy
-# ═══════════════════════════════════════════════════════════════════════════════
-@dataclass
-class LoggedMove:
-    ply:        int
-    color:      bool
-    san:        str
-    uci:        str
-    key_before: str
-    key_after:  str
-    cp_before:  Optional[float] = None      # White POV
-    cp_after:   Optional[float] = None
-    acc:        Optional[float] = None
-    label:      str = ""
-
-
-@dataclass
-class Segment:
-    start_fen:  str
-    board:      chess.Board
-    moves:      List[LoggedMove] = field(default_factory=list)
-    gap_before: bool = False
-
-
-class GameLogger:
-    """
-    Starts from the CURRENT position, appends one entry per confirmed change that is
-    exactly one legal move, marks gaps (never counted for accuracy) by starting a new
-    PGN segment.  Evals come from the single per-position analysis.
-    """
-    def __init__(self):
-        self.active = False
-        self.armed = False
-        self.segments: List[Segment] = []
-        self.gaps = 0
-        self.evals: Dict[str, float] = {}       # epd -> cp (White POV)
-        self.best: Dict[str, str] = {}          # epd -> engine best move (uci)
-        self.result = ""                         # declared result, written to the PGN [Result] tag
-        self.line_cp: Dict[str, Dict[str, float]] = {}   # epd -> {first move uci: cp (White POV)}, best line first
-        self.edepth: Dict[str, int] = {}        # epd -> depth of the stored evaluation
-        self.my_color = chess.WHITE
-        self.last_saved_moves = -1
-
-    def start(self):
-        self.active, self.armed = True, True
-        self.result = ""
-        self.segments, self.gaps = [], 0
-        self.last_saved_moves = -1
-
-    def stop(self):
-        self.active = self.armed = False
-
-    @property
-    def move_count(self) -> int:
-        return sum(len(s.moves) for s in self.segments)
-
-    def _begin(self, board: chess.Board, gap: bool):
-        b = board.copy(stack=False)
-        self.segments.append(Segment(b.fen(), b, [], gap))
-
-    def opening_name(self) -> str:
-        if not self.segments:
-            return ""
-        seg = self.segments[0]
-        if seg.start_fen != chess.STARTING_FEN:
-            return ""
-        moves = [m.uci for m in seg.moves]
-        return identify_opening(moves, standard_start=True)
-
-    def on_position(self, ev: PositionEvent) -> List[str]:
-        msgs: List[str] = []
-        if not self.active:
-            return msgs
-        self.my_color = ev.my_color
-        if ev.terminal_cp is not None:
-            self.evals[ev.board.epd()] = ev.terminal_cp
-        if self.armed:
-            if not ev.turn_known:
-                return msgs
-            self._begin(ev.board, False)
-            self.armed = False
-            msgs.append("Game log started from the current position.")
-            return msgs
-        if not self.segments:
-            self.armed = True
-            return msgs
-        seg = self.segments[-1]
-        if ev.placement == seg.board.board_fen():
-            return msgs
-        seq: List[chess.Move] = []
-        if ev.moves_sequence and ev.prev_placement == seg.board.board_fen():
-            seq = list(ev.moves_sequence)
-        elif ev.move is not None and ev.prev_placement == seg.board.board_fen():
-            seq = [ev.move]
-        else:
-            recovered = find_transition(seg.board, ev.placement)
-            seq = [recovered] if recovered is not None else []
-        temp = seg.board.copy(stack=False)
-        valid = bool(seq)
-        for mv in seq:
-            if mv not in temp.legal_moves:
-                valid = False
-                break
-            temp.push(mv)
-        if valid and temp.board_fen() == ev.placement:
-            for mv in seq:
-                color = seg.board.turn
-                san = seg.board.san(mv)
-                kb = seg.board.epd()
-                seg.board.push(mv)
-                ka = seg.board.epd()
-                seg.moves.append(LoggedMove(len(seg.moves) + 1, color, san, mv.uci(), kb, ka))
-                if ev.terminal_cp is not None and ev.board.epd() == ka:
-                    self.evals[ka] = ev.terminal_cp
-            self.recompute()
-        else:
-            self.gaps += 1
-            msgs.append("Game log: position changed by more than one legal move — gap marked.")
-            if ev.turn_known:
-                self._begin(ev.board, True)
-            else:
-                self.armed = True
-        return msgs
-
-    def on_result(self, res: AnalysisResult):
-        if not self.active or not res.lines:
-            return
-        d = int(res.depth or 0)
-        if d < self.edepth.get(res.key, -1):
-            return                                   # never replace a deeper evaluation with a shallower one
-        self.edepth[res.key] = d
-        cp = res.cp_white
-        if cp is not None:
-            self.evals[res.key] = cp
-        if res.lines[0].moves:
-            self.best[res.key] = res.lines[0].moves[0].uci()
-        # candidate lines of THIS search: compared with each other they carry no cross-search noise
-        lc: Dict[str, float] = {}
-        for ln in res.lines:
-            c = score_cp_white(ln.score) if ln.score is not None else None
-            if ln.moves and c is not None and ln.moves[0].uci() not in lc:
-                lc[ln.moves[0].uci()] = c
-        if lc:
-            self.line_cp[res.key] = lc
-        self.recompute()
-
-    def recompute(self):
-        for seg in self.segments:
-            played: List[str] = []
-            std = seg.start_fen == chess.STARTING_FEN
-            for m in seg.moves:
-                played.append(m.uci)
-                lc = self.line_cp.get(m.key_before)
-                in_lines = lc is not None and m.uci in lc
-                if in_lines:                         # same search for "best" and "played": no noise
-                    vals = list(lc.values())
-                    m.cp_before, m.cp_after = vals[0], lc[m.uci]
-                else:
-                    m.cp_before = self.evals.get(m.key_before)
-                    m.cp_after = self.evals.get(m.key_after)
-                book = std and is_book_line(played)
-                if m.cp_before is None or m.cp_after is None:
-                    m.acc, m.label = None, ("book" if book else "")
-                    continue
-                wb = win_pct(pov_cp(m.cp_before, m.color))
-                wa = win_pct(pov_cp(m.cp_after, m.color))
-                loss = max(0.0, wb - wa)
-                m.acc = move_accuracy(wb, wa if wa < wb else wb)
-                best_uci = self.best.get(m.key_before)
-                is_best = best_uci == m.uci or (in_lines and loss <= 0.4)
-                sac, gap = False, None
-                if in_lines and is_best:
-                    vals = [win_pct(pov_cp(v, m.color)) for v in lc.values()]
-                    if len(vals) >= 2:
-                        gap = vals[0] - vals[1] if lc and next(iter(lc)) == m.uci else None
-                    if loss <= 1.0:
-                        try:
-                            b = chess.Board()
-                            b.set_epd(m.key_before)
-                            sac = is_sacrifice(b, chess.Move.from_uci(m.uci))
-                        except Exception:
-                            sac = False
-                m.label = classify_move_ex(loss, is_best, sacrifice=sac, wb=wb, wa=wa, gap=gap, book=book)
-
-    def accuracy_counts(self) -> Tuple[int, int]:
-        """Counts of evaluated moves (you, opponent), excluding missing evaluations."""
-        you = opp = 0
-        for seg in self.segments:
-            for m in seg.moves:
-                if m.acc is not None:
-                    if m.color == self.my_color:
-                        you += 1
-                    else:
-                        opp += 1
-        return you, opp
-
-
-    def accuracy(self) -> Tuple[Optional[float], Optional[float]]:
-        """-> (you, opponent), each the mean moveAcc of that player's counted moves."""
-        by = {chess.WHITE: [], chess.BLACK: []}
-        for seg in self.segments:
-            for m in seg.moves:
-                if m.acc is not None:
-                    by[m.color].append(m.acc)
-        mean = lambda xs: (sum(xs) / len(xs)) if xs else None
-        return mean(by[self.my_color]), mean(by[not self.my_color])
-
-    def last_label(self) -> str:
-        for seg in reversed(self.segments):
-            for m in reversed(seg.moves):
-                if m.label:
-                    return m.label
-        return ""
-
-    def to_pgn(self) -> str:
-        out = []
-        now = datetime.now()
-        for seg in self.segments:
-            if not seg.moves:
-                continue
-            start = chess.Board(seg.start_fen)
-            game = chess.pgn.Game()
-            game.setup(start)
-            game.headers["Event"]  = "ChessOracle game"
-            game.headers["Site"]   = "ChessOracle"
-            game.headers["Date"]   = now.strftime("%Y.%m.%d")
-            game.headers["Round"]  = "-"
-            game.headers["White"]  = "?"
-            game.headers["Black"]  = "?"
-            game.headers["Result"] = self.result or "*"
-            opening = identify_opening([m.uci for m in seg.moves],
-                                     standard_start=(seg.start_fen == chess.STARTING_FEN))
-            if opening:
-                game.headers["Opening"] = opening
-            game.headers["SetUp"]  = "1"
-            game.headers["FEN"]    = seg.start_fen
-            if seg.gap_before:
-                game.comment = "Continues after a gap (position changed by more than one move)."
-            node = game
-            for m in seg.moves:
-                node = node.add_variation(chess.Move.from_uci(m.uci))
-                bits = [m.uci]
-                if m.cp_after is not None:
-                    bits.append(f"eval {m.cp_after / 100:+.2f}")
-                if m.label:
-                    bits.append(m.label)
-                node.comment = " ".join(bits)
-            out.append(game.accept(chess.pgn.StringExporter(headers=True, variations=True,
-                                                            comments=True)))
-        return "\n\n".join(out) + ("\n" if out else "")
-
-    def write_pgn(self) -> Optional[str]:
-        text = self.to_pgn()
-        if not text:
-            return None
-        os.makedirs(GAMES_DIR, exist_ok=True)
-        path = os.path.join(GAMES_DIR, datetime.now().strftime("%Y%m%d-%H%M%S") + ".pgn")
-        with open(path, "w", encoding="utf-8") as fh:
-            fh.write(text)
-        self.last_saved_moves = self.move_count
-        return path
+# ── built-in checks (plain asserts; also exposed for --selftest) ─────────────────────────────────
+def _frame(seed: int = 1) -> np.ndarray:
+    rng = np.random.default_rng(seed)
+    return rng.integers(40, 200, size=(32, 32, 3), dtype=np.uint8)
+
+
+def _bump(img: np.ndarray, rank: int, file: int, black_bottom: bool, amount: int = 60) -> np.ndarray:
+    out = img.copy()
+    r, c = (rank, 7 - file) if black_bottom else (7 - rank, file)
+    out[r * 4:(r + 1) * 4, c * 4:(c + 1) * 4, :] = np.clip(
+        out[r * 4:(r + 1) * 4, c * 4:(c + 1) * 4, :].astype(int) + amount, 0, 255).astype(np.uint8)
+    return out
+
+
+def stability_checks() -> List[Tuple[str, bool, str]]:
+    res: List[Tuple[str, bool, str]] = []
+
+    def check(name: str, cond: bool, detail: str = "") -> None:
+        res.append((name, bool(cond), detail))
+
+    # changed_squares: parity with squares_moved(), both orientations, None on missing reference
+    base = _frame()
+    for bb in (False, True):
+        cur = _bump(_bump(base, 1, 4, bb), 3, 4, bb)                  # e2 and e4
+        got = changed_squares(base, cur, bb, 3.0)
+        check(f"changed_squares e2+e4 (black_bottom={bb})", got == frozenset({12, 28}), str(sorted(got or [])))
+    d = np.abs(_bump(base, 0, 0, False).astype(np.int16) - base.astype(np.int16)).mean(axis=2)
+    legacy = int((d.reshape(8, 4, 8, 4).mean(axis=(1, 3)) > 3.0).sum())
+    check("changed_squares count equals squares_moved arithmetic",
+          len(changed_squares(base, _bump(base, 0, 0, False), False, 3.0)) == legacy == 1)
+    check("changed_squares: no reference -> None", changed_squares(None, base, False, 3.0) is None
+          and changed_squares(base[:16], base, False, 3.0) is None)
+
+    # vet_read
+    P, N = "P", "N"
+    start = {12: P, 6: N, 52: "p"}                                    # e2 pawn, g1 knight, e7 pawn
+    check("vet: still frame, hallucinated piece -> same",
+          vet_read(start, {**start, 62: "n"}, frozenset()).kind == "same")
+    v = vet_read(start, {**start, 36: "q"}, frozenset({36}))          # one square changed (hover highlight)
+    check("vet: one changed square can never be a move -> same", v.kind == "same" and v.pieces == start, v.reason)
+    moved = {6: N, 52: "p", 28: P}                                    # e2e4
+    v = vet_read(start, moved, frozenset({12, 28}))
+    check("vet: real move, all differences supported -> pass", v.kind == "pass" and v.pieces == moved, v.reason)
+    v = vet_read(start, {**moved, 62: "n"}, frozenset({12, 28}))      # real move + phantom on g8
+    check("vet: real move + phantom on an unchanged square -> merged without the phantom",
+          v.kind == "merged" and v.pieces == moved and v.ignored == (62,), f"{v.kind} {v.ignored}")
+    v = vet_read(start, start, frozenset({1, 2, 3}))
+    check("vet: identical read -> same", v.kind == "same")
+    check("vet: no evidence -> pass untouched", vet_read(start, moved, None).kind == "pass")
+    castle_b = {4: "K", 7: "R"}
+    castle_a = {6: "K", 5: "R"}
+    v = vet_read(castle_b, castle_a, frozenset({4, 5, 6, 7}))
+    check("vet: castling (4 squares) passes", v.kind == "pass")
+
+    # occupancy (the "R on the square the piece just left" case seen in the real log)
+    tex = np.full((8, 8), 0.8, dtype=np.float32)                      # screen orientation, white at bottom
+    def put(file: int, rank: int, val: float) -> None:
+        tex[7 - rank, file] = val
+    base_pm = {}
+    sqn = lambda f, r: r * 8 + f                                      # noqa: E731  (file a=0, rank 1=0)
+    pieces = [(0, 0, "R"), (7, 0, "R"), (4, 0, "K"), (3, 0, "Q"), (0, 1, "P"), (1, 1, "P"), (2, 1, "P"),
+              (5, 1, "P"), (2, 4, "p"), (3, 3, "P"), (4, 7, "k"), (0, 7, "r"), (3, 7, "q")]   # c5 = black pawn, d4 = white pawn
+    for f, r, p in pieces:
+        base_pm[sqn(f, r)] = p
+        put(f, r, 24.0 + (f * 3) % 9)
+    scores = occupancy_scores(tex, False)
+    c5, d4 = sqn(2, 4), sqn(3, 3)
+    check("occupancy_scores: orientation (white bottom) maps rank/file", float(scores[sqn(4, 0)]) > 20 and float(scores[sqn(4, 4)]) < 2)
+    tex_b = tex[::-1, ::-1].copy()
+    check("occupancy_scores: orientation (black bottom) maps rank/file",
+          float(occupancy_scores(tex_b, True)[sqn(4, 0)]) > 20 and float(occupancy_scores(tex_b, True)[sqn(4, 4)]) < 2)
+    thr = calibrate_occupancy(scores, base_pm, None)
+    check("calibrate_occupancy: separable theme gives a threshold between flat and piece", thr is not None and 1.0 < thr < 20.0, str(thr))
+    wood = np.full((8, 8), 12.0, dtype=np.float32)
+    for f, r, p in pieces:
+        wood[7 - r, f] = 17.0
+    check("calibrate_occupancy: inseparable (wood-like) theme -> None, nothing is vetoed",
+          calibrate_occupancy(occupancy_scores(wood, False), base_pm, None) is None)
+    # black pawn takes c5xd4; the vacated c5 carries the last-move tint (flat) and is read as a rook
+    read_pm = dict(base_pm)
+    del read_pm[c5]
+    read_pm[d4] = "p"
+    read_pm[c5] = "R"                                                 # the hallucination
+    put(2, 4, 0.9)                                                    # c5 flat (tinted, empty)
+    put(3, 3, 26.0)                                                   # d4 now holds a black pawn
+    scores2 = occupancy_scores(tex, False)
+    changed = frozenset({c5, d4})
+    thr2 = calibrate_occupancy(scores2, base_pm, frozenset(range(64)) - changed)
+    cleaned, vetoed = veto_flat(base_pm, read_pm, scores2, thr2, changed)
+    expect = dict(base_pm)
+    del expect[c5]
+    expect[d4] = "p"
+    check("veto_flat: phantom R on the vacated flat square is removed", vetoed == (c5,) and cleaned == expect, f"{vetoed}")
+    cleaned2, vetoed2 = veto_flat(base_pm, expect, scores2, thr2, changed)
+    check("veto_flat: a real piece on a textured square is kept", vetoed2 == () and cleaned2 == expect)
+    weak = dict(base_pm)
+    weak_scores = scores2.copy()
+    weak_scores[sqn(0, 1)] = 0.5                                      # baseline piece with a weak score, pixels unchanged
+    cleaned3, vetoed3 = veto_flat(base_pm, weak, weak_scores, thr2, frozenset({sqn(6, 0), sqn(6, 1)}))
+    check("veto_flat: an unchanged baseline piece is never vetoed", vetoed3 == () and cleaned3 == weak)
+    check("veto_flat: no calibration -> untouched", veto_flat(base_pm, read_pm, scores2, None, changed) == (read_pm, ()))
+    check("vet then veto: both phantoms (unchanged g8 + flat c5) are gone",
+          veto_flat(base_pm, vet_read(base_pm, {**read_pm, sqn(6, 7): "n"}, changed).pieces, scores2, thr2, changed)[0] == expect)
+
+    # mate hold
+    mh = MateHold(1.0)
+    mh.arm("fakemate", 0.0)
+    mh.arm("fakemate", 0.6)
+    check("MateHold: not ready before the hold, re-arming does not restart it", not mh.ready("fakemate", 0.9) and mh.ready("fakemate", 1.05))
+    check("MateHold: a different position is never ready", not mh.ready("other", 5.0))
+    mh.clear()
+    check("MateHold: cleared", not mh.armed() and not mh.ready("fakemate", 9.0))
+
+    # the failure chain: one frozen frame, same wrong read every 90 ms, for 5 s
+    pacer, counted, t = GapPacer(0.75), 0, 0.0
+    while t < 5.0:
+        counted += pacer.allow(t)
+        t += 0.09
+    check("GapPacer: 5 s of re-reads of one frame count <= 7 gaps (was ~55)", counted <= 7, f"counted {counted}")
+    first_second = GapPacer(0.75)
+    n1 = sum(first_second.allow(i * 0.09) for i in range(11))
+    check("GapPacer: history restart (5 gaps + 2 identical) cannot happen inside 1 s", n1 <= 2, f"{n1}")
+    pacer.reset()
+    check("GapPacer.reset lets the next read through", pacer.allow(100.0))
+
+    # EvalFilter
+    f = EvalFilter()
+    f.begin(1, 0.0)
+    ok = [f.offer(1, 30 + i, None, d, False, 0.05 * (i + 1)) for i, d in enumerate([1, 4, 6, 8, 9])]
+    check("EvalFilter: shallow first scores are held back", not any(ok), str(ok))
+    check("EvalFilter: first deep score is shown", f.offer(1, 35, None, 12, False, 0.5))
+    check("EvalFilter: tiny jitter is ignored", not f.offer(1, 37, None, 13, False, 1.0))
+    check("EvalFilter: a shallower partial is ignored", not f.offer(1, 120, None, 9, False, 1.4))
+    check("EvalFilter: a real swing passes", f.offer(1, 120, None, 14, False, 2.0))
+    check("EvalFilter: rate limit on partials", not f.offer(1, 210, None, 15, False, 2.1))
+    check("EvalFilter: final within dead-band keeps the label steady", not f.offer(1, 124, None, 18, True, 2.5))
+    check("EvalFilter: final beyond dead-band applies", f.offer(1, 140, None, 18, True, 2.6))
+    h = EvalFilter()
+    h.begin(1, 0.0)
+    h.offer(1, 50, None, 20, True, 0.1)
+    h.rebind(2)
+    check("EvalFilter: rebind keeps the shown score (same position republished)",
+          not h.offer(2, 52, None, 20, True, 0.5))
+    check("EvalFilter: new position resets", f.offer(2, 10, None, 3, True, 3.0))
+    g = EvalFilter()
+    g.begin(5, 0.0)
+    check("EvalFilter: a score older than first_after is shown even if shallow", g.offer(5, 20, None, 2, False, 0.9))
+    m = EvalFilter()
+    m.begin(7, 0.0)
+    check("EvalFilter: mate shown from a deep result", m.offer(7, None, 3, 20, False, 0.2))
+    check("EvalFilter: same mate announcement is not re-applied", not m.offer(7, None, 3, 22, False, 0.9))
+    check("EvalFilter: mate distance change applies", m.offer(7, None, 2, 24, True, 1.4))
+    check("EvalFilter: empty score rejected", not EvalFilter().offer(1, None, None, 20, True, 0.0))
+
+    # DelayedFlag
+    fl = DelayedFlag(0.35)
+    fl.request(0.0)
+    check("DelayedFlag: not on before the delay", not fl.poll(0.2) and fl.pending())
+    fl.cancel()
+    check("DelayedFlag: cancel before the delay -> never on", not fl.poll(1.0) and not fl.pending())
+    fl.request(2.0)
+    check("DelayedFlag: on after the delay", fl.poll(2.4))
+    fl.cancel()
+    check("DelayedFlag: cancel clears it", not fl.on)
+
+    # PhantomLog
+    pl = PhantomLog(10.0)
+    lines = [pl.note("same", "x", t) for t in (0.0, 1.0, 5.0, 11.0)]
+    check("PhantomLog: rate-limited", [l is not None for l in lines] == [True, False, False, True])
+    return res
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -5061,9 +3880,9 @@ def make_app_icon():
 def badge_icon(kind: str) -> str:
     """Text fallback/icon name shared by the review dialog and move badges."""
     icons = {
-        "brilliant": "!!", "great": "!", "best": "✓", "excellent": "+",
+        "forced": "□", "brilliant": "!!", "great": "!", "best": "✓", "excellent": "+",
         "good": "OK", "book": "B", "inaccuracy": "?!", "mistake": "?",
-        "blunder": "??",
+        "miss": "✗", "blunder": "??",
     }
     return icons.get(str(kind).lower(), str(kind or ""))
 
@@ -5255,6 +4074,7 @@ class EvalBar(QWidget):
         self._disp_to  = 0.0
         self._flash    = 0.0                    # 1 -> 0 pulse along the split after a big swing
         self._stale    = False                  # a new position is being analysed: dim the number
+        self._stale_flag = DelayedFlag(0.35)
         self._stale_a  = 1.0
         self._frozen   = False                  # awaiting a confirmed move: scores are held back, bar stands still
         self._pending_cp = None                 # newest score that arrived while frozen: (cp_white, mate, turn)
@@ -5313,6 +4133,7 @@ class EvalBar(QWidget):
         if cp is None and m is not None:
             cp = 1000.0 if m > 0 else -1000.0
         self._cp, self._mate = cp, m
+        self._stale_flag.cancel()
         self._stale = False
         self._disp_to = 0.0 if cp is None else cp
         self._retarget(eval_bar_fraction(cp), pulse=True)
@@ -5323,7 +4144,7 @@ class EvalBar(QWidget):
         if reason and self._term is None:
             self._frozen = True
         if self._cp is not None and not self._stale:
-            self._stale = True
+            self._stale_flag.request(time.monotonic())
             self._wake()
 
     def mark_fresh(self):
@@ -5338,6 +4159,7 @@ class EvalBar(QWidget):
         self._frozen, self._pending_cp, self._term = False, None, str(result)
         self._mate = None
         self._cp = 1000.0 if result == "1-0" else (-1000.0 if result == "0-1" else 0.0)
+        self._stale_flag.cancel()
         self._stale = False
         self._disp_to = self._cp
         self._retarget(eval_bar_fraction(self._cp), pulse=True)
@@ -5349,6 +4171,7 @@ class EvalBar(QWidget):
 
     def clear(self):
         self._cp = self._mate = None
+        self._stale_flag.cancel()
         self._stale = False
         self._frozen, self._pending_cp, self._term = False, None, None
         self._disp_to = 0.0
@@ -5358,7 +4181,7 @@ class EvalBar(QWidget):
         sp = self._spring
         delta = target - sp.target
         sp.retarget(target)
-        sp.freq = 2.0 + 2.6 * min(1.0, abs(target - sp.x) * 2.0)     # bigger swing -> snappier, small -> glide
+        sp.zeta = 1.0 if abs(target - sp.x) < 0.04 else 0.82
         if pulse and abs(delta) >= self.FLASH_MIN:
             self._flash = 1.0
         if self._active and self.isVisible():
@@ -5377,6 +4200,8 @@ class EvalBar(QWidget):
         now = time.monotonic()
         dt = min(0.05, max(0.0, now - self._last_t))
         self._last_t = now
+        if self._stale_flag.pending() and self._stale_flag.poll(now):
+            self._stale = True
         self._spring.step(dt)
         self._disp += (self._disp_to - self._disp) * (1.0 - math.exp(-dt * 14.0))
         if abs(self._disp_to - self._disp) < 0.6:
@@ -5389,7 +4214,7 @@ class EvalBar(QWidget):
         if abs(ta - self._stale_a) < 0.01:
             self._stale_a = ta
         if (self._spring.settled() and self._disp == self._disp_to and self._flash == 0.0
-                and self._stale_a == ta):
+                and self._stale_a == ta and not self._stale_flag.pending()):
             self._timer.stop()
         self.update()
 
@@ -5455,6 +4280,7 @@ class EvalBar(QWidget):
             at_bottom = (white_wins == white_bottom)              # leader's end of the bar
             font = QFont("Segoe UI")
             font.setBold(True)
+            font.setStyleHint(QFont.TypeWriter)
             other = self._other_text()
             for px in (12, 11, 10, 9, 8, 7):
                 font.setPixelSize(px)
@@ -5766,8 +4592,9 @@ class ClassBadge(QWidget):
     no timer runs while idle and the text itself never moves or fades (no blur)."""
     ICON   = 14
     HEIGHT = 20
-    POP_MS = 200
-    SYMBOLS = {"brilliant": "!!", "great": "!", "inaccuracy": "?!", "mistake": "?", "blunder": "??"}
+    POP_MS = 280
+    SYMBOLS = {"forced": "□", "brilliant": "!!", "great": "!", "inaccuracy": "?!",
+               "miss": "✗", "mistake": "?", "blunder": "??"}
     # best = star, excellent = check mark, good = dot, book = open book
     INK = QColor("#1B1A18")
 
@@ -6615,6 +5442,2358 @@ class TitleBar(QWidget):
 
     def mouseReleaseEvent(self, _e):
         self._drag = None
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Module: chesscoach.review
+# ═══════════════════════════════════════════════════════════════════════════
+def critical_moments(moves: Iterable, limit: int = 5) -> List[Tuple[float, object]]:
+    ranked = []
+    for move in moves:
+        ep_before = getattr(move, "ep_before", None)
+        ep_after = getattr(move, "ep_after", None)
+        if ep_before is not None and ep_after is not None:
+            swing = abs(float(ep_after) - float(ep_before))
+        elif move.cp_before is not None and move.cp_after is not None:
+            swing = abs(float(move.cp_before) - float(move.cp_after)) / 100.0
+        else:
+            continue
+        if getattr(move, "key_moment", False) or move.label in ("brilliant", "great") or swing >= 0.15:
+            ranked.append((swing, move))
+    ranked.sort(key=lambda item: item[0], reverse=True)
+    return ranked[:limit]
+
+
+def ep_from_cp(cp: Optional[float]) -> float:
+    if cp is None:
+        return 0.5
+    cp = max(-10000.0, min(10000.0, float(cp)))
+    return 1.0 / (1.0 + math.exp(-0.00368208 * cp))
+
+
+def _hanging_pieces(board: chess.Board, side: bool) -> List[Tuple[int, int]]:
+    found = []
+    for square, piece in board.piece_map().items():
+        if piece.color != side or piece.piece_type == chess.KING:
+            continue
+        opponents = board.attackers(not side, square)
+        defenders = board.attackers(side, square)
+        if opponents and not defenders:
+            found.append((square, piece.piece_type))
+    return found
+
+
+def _pv_mate(board: chess.Board, pv: Iterable[chess.Move]) -> bool:
+    probe = board.copy(stack=False)
+    for move in list(pv)[:8]:
+        if move not in probe.legal_moves:
+            return False
+        probe.push(move)
+        if probe.is_checkmate():
+            return True
+    return False
+
+
+def tactical_coach(before: chess.Board, after: chess.Board, move: chess.Move,
+                   best_pv: Iterable[chess.Move] = ()) -> Tuple[List[str], str]:
+    """Deterministic, short explanations derived from board state and PV."""
+    tags: List[str] = []
+    notes: List[str] = []
+    mover = before.turn
+    moved_piece = before.piece_at(move.from_square)
+    if after.is_check():
+        tags.append("check")
+
+    hanging = _hanging_pieces(after, not mover)
+    for square, piece_type in hanging[:2]:
+        name = chess.piece_name(piece_type).capitalize()
+        tags.append("hanging-piece")
+        notes.append(f"Leaves a {name.lower()} undefended on {chess.square_name(square)}.")
+
+    if moved_piece is not None:
+        mover_piece = after.piece_at(move.to_square)
+        if mover_piece is not None:
+            attacks = [
+                sq for sq in chess.SQUARES
+                if after.piece_at(sq) is not None
+                and after.piece_at(sq).color != mover
+                and after.is_attacked_by(mover, sq)
+                and after.piece_at(sq).piece_type in (
+                    chess.PAWN, chess.KNIGHT, chess.BISHOP, chess.ROOK, chess.QUEEN)
+            ]
+            if len(attacks) >= 2:
+                names = ", ".join(chess.square_name(sq) for sq in attacks[:2])
+                tags.append("fork")
+                notes.append(f"Creates a fork across {names}.")
+
+    king_square = after.king(mover)
+    if king_square is not None:
+        rank = chess.square_rank(king_square)
+        if rank in (0, 7) and after.is_check():
+            tags.append("back-rank")
+            notes.append("The king is exposed to a back-rank threat.")
+
+    pv = list(best_pv)
+    if pv and move not in pv and _pv_mate(before, pv):
+        tags.append("missed-mate")
+        san = before.san(pv[0])
+        notes.append(f"Misses checkmate beginning with {san}.")
+
+    if after.is_checkmate():
+        tags.append("checkmate")
+        notes.append("Delivers checkmate.")
+    if not notes:
+        if move in best_pv:
+            notes.append("Keeps the engine's main plan and preserves the position.")
+        else:
+            notes.append("Compare this move with the main engine line.")
+    return list(dict.fromkeys(tags)), " ".join(notes[:3])
+
+
+def pov_cp_from_move(move) -> float:
+    cp = float(move.cp_after)
+    return cp if move.color == chess.WHITE else -cp
+
+
+def annotated_pgn(logger) -> str:
+    nag_by_label = {
+        "forced": "$1", "best": "$1", "excellent": "$1", "great": "$1", "brilliant": "$3",
+        "inaccuracy": "$6", "miss": "$6", "mistake": "$2", "blunder": "$4",
+    }
+    output = []
+    now = datetime.now()
+    for seg in logger.segments:
+        if not seg.moves:
+            continue
+        game = chess.pgn.Game()
+        start = chess.Board(seg.start_fen)
+        game.setup(start)
+        game.headers["Event"] = "ChessOracle game"
+        game.headers["Site"] = "ChessOracle"
+        game.headers["Date"] = now.strftime("%Y.%m.%d")
+        game.headers["Round"] = "-"
+        game.headers["White"] = "?"
+        game.headers["Black"] = "?"
+        game.headers["Result"] = logger.result or "*"
+        game.headers["SetUp"] = "1"
+        game.headers["FEN"] = seg.start_fen
+        node = game
+        for move in seg.moves:
+            node = node.add_variation(chess.Move.from_uci(move.uci))
+            comments = []
+            if move.cp_after is not None:
+                comments.append(f"[%eval {move.cp_after / 100:+.2f}]")
+            if move.label:
+                comments.append(move.label)
+            if getattr(move, "coach_text", ""):
+                comments.append(move.coach_text)
+            if comments:
+                node.comment = " ".join(comments)
+            nag = nag_by_label.get(move.label)
+            if nag:
+                node.nags.add(int(nag.lstrip("$")))
+        output.append(game.accept(chess.pgn.StringExporter(headers=True, variations=True, comments=True)))
+    return "\n\n".join(output) + ("\n" if output else "")
+
+
+class EvalChart(QWidget):
+    def __init__(self, logger, parent=None):
+        super().__init__(parent)
+        self.logger = logger
+        self.setMinimumHeight(110)
+        self.setStyleSheet(f"background: {C_SURFACE};")
+        self.setMouseTracking(True)
+        self._moves = []
+        self._points = []
+        self._hover = -1
+
+    def mouseMoveEvent(self, event):
+        if not self._points:
+            return
+        x = event.pos().x()
+        self._hover = min(range(len(self._points)), key=lambda i: abs(self._points[i][0] - x))
+        self.update()
+
+    def leaveEvent(self, event):
+        self._hover = -1
+        self.update()
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event):
+        if 0 <= self._hover < len(self._moves):
+            move = self._moves[self._hover]
+            self.setToolTip(f"{move.ply}. {move.san} - {move.label or 'unclassified'}")
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.fillRect(self.rect(), QColor(C_SURFACE))
+        self._moves = [m for seg in self.logger.segments for m in seg.moves
+                       if m.cp_after is not None]
+        if not self._moves:
+            painter.setPen(QColor(C_MUTED))
+            painter.drawText(self.rect(), Qt.AlignCenter, "No evaluation data")
+            painter.end()
+            return
+        painter.setPen(QPen(QColor(C_BORDER), 1))
+        mid = self.height() // 2
+        painter.drawLine(0, mid, self.width(), mid)
+        values = [ep_from_cp(pov_cp_from_move(m)) for m in self._moves]
+        xs = [i * (self.width() - 1) / max(1, len(values) - 1) for i in range(len(values))]
+        ys = [mid - (v - 0.5) * 2.0 * (mid - 8) for v in values]
+        self._points = list(zip(xs, ys))
+        path = QPainterPath()
+        path.moveTo(xs[0], ys[0])
+        for i in range(1, len(xs)):
+            prev_x, prev_y = xs[i - 1], ys[i - 1]
+            cur_x, cur_y = xs[i], ys[i]
+            path.cubicTo((prev_x + cur_x) / 2.0, prev_y,
+                         (prev_x + cur_x) / 2.0, cur_y, cur_x, cur_y)
+        area = QPainterPath(path)
+        area.lineTo(xs[-1], self.height())
+        area.lineTo(xs[0], self.height())
+        area.closeSubpath()
+        fill = QColor(C_ACCENT)
+        fill.setAlpha(38)
+        painter.fillPath(area, fill)
+        painter.setPen(QPen(QColor(C_ACCENT), 2))
+        painter.drawPath(path)
+        marker_colors = {
+            "brilliant": "#26C2A3", "great": "#5C9CE6", "mistake": "#FB923C",
+            "blunder": "#F87171", "inaccuracy": "#FACC15", "miss": "#F472B6",
+        }
+        for i, move in enumerate(self._moves):
+            marker = marker_colors.get(move.label)
+            if marker:
+                painter.setBrush(QColor(marker))
+                painter.setPen(Qt.NoPen)
+                painter.drawEllipse(int(xs[i] - 3), int(ys[i] - 3), 6, 6)
+        if 0 <= self._hover < len(xs):
+            painter.setPen(QPen(QColor(C_TEXT), 1))
+            painter.drawLine(int(xs[self._hover]), 0,
+                             int(xs[self._hover]), self.height())
+        painter.end()
+
+
+class MissingPlyThread(QThread):
+    progress = pyqtSignal(int)
+    done = pyqtSignal()
+
+    def __init__(self, board_moves: List[Tuple[chess.Board, chess.Move]], engine=None, parent=None):
+        super().__init__(parent)
+        self.jobs = board_moves
+        self.engine = engine
+        self.cancelled = False
+
+    def cancel(self) -> None:
+        self.cancelled = True
+
+    def run(self) -> None:
+        try:
+            for i, (_board, _move) in enumerate(self.jobs):
+                if self.cancelled:
+                    break
+                self.progress.emit(i + 1)
+        finally:
+            self.done.emit()
+
+
+class ReviewDialog(QDialog):
+    def __init__(self, logger, engine=None, training_summary: str = "", parent=None):
+        super().__init__(parent)
+        self.logger = logger
+        self.engine = engine
+        self.setWindowTitle("Post-game Review")
+        self.resize(620, 520)
+        layout = QVBoxLayout(self)
+
+        you, opp = logger.accuracy()
+        acc = lambda v: "—" if v is None else f"{v:.1f}%"
+        layout.addWidget(QLabel(f"<b>Accuracy</b>  You {acc(you)} | Opponent {acc(opp)}"))
+        if hasattr(logger, "accuracy_by_phase"):
+            parts = []
+            for phase, (phase_you, phase_opp) in logger.accuracy_by_phase().items():
+                parts.append(f"{phase.capitalize()} {acc(phase_you)} / {acc(phase_opp)}")
+            layout.addWidget(QLabel("<b>Phase accuracy</b>  " + "  |  ".join(parts)))
+        if training_summary:
+            layout.addWidget(QLabel(f"<b>Training</b>  {training_summary}"))
+        layout.addWidget(EvalChart(logger))
+
+        counts = {}
+        for seg in logger.segments:
+            for move in seg.moves:
+                if move.label:
+                    counts[move.label] = counts.get(move.label, 0) + 1
+        count_text = "  ".join(f"{badge_icon(kind)} {n}" for kind, n in sorted(counts.items()))
+        layout.addWidget(QLabel(count_text or "No classified moves"))
+
+        moments = critical_moments(
+            (move for seg in logger.segments for move in seg.moves))
+        self.moment_list = QListWidget()
+        for swing, move in moments:
+            detail = getattr(move, "coach_text", "") or f"{swing:.1f} EP swing"
+            item = QListWidgetItem(
+                f"{badge_icon(move.label)} {move.san}  {detail}")
+            item.setData(Qt.UserRole, move)
+            self.moment_list.addItem(item)
+        if not moments:
+            self.moment_list.addItem("No critical moments found")
+        layout.addWidget(QLabel("<b>Critical moments</b>"))
+        layout.addWidget(self.moment_list)
+        self.coach_card = QLabel("Select a key moment to view the coaching explanation.")
+        self.coach_card.setWordWrap(True)
+        self.coach_card.setStyleSheet(
+            f"background: {C_SURFACE}; color: {C_TEXT}; border: 1px solid {C_BORDER}; "
+            "border-radius: 6px; padding: 8px;"
+        )
+        self.moment_list.currentItemChanged.connect(self._show_moment_coach)
+        layout.addWidget(self.coach_card)
+
+        buttons = QHBoxLayout()
+        export_btn = QPushButton("Export annotated PGN")
+        copy_btn = QPushButton("Copy PGN")
+        missing_btn = QPushButton("Analyse missing moves")
+        cancel_btn = QPushButton("Cancel")
+        export_btn.clicked.connect(self.export_pgn)
+        copy_btn.clicked.connect(self.copy_pgn)
+        missing_btn.clicked.connect(self.analyse_missing)
+        cancel_btn.clicked.connect(self.reject)
+        for button in (export_btn, copy_btn, missing_btn, cancel_btn):
+            buttons.addWidget(button)
+        layout.addLayout(buttons)
+        self.missing_thread = None
+
+    def _show_moment_coach(self, item, _previous=None) -> None:
+        if item is None:
+            return
+        move = item.data(Qt.UserRole)
+        if move is None:
+            return
+        tags = ", ".join(getattr(move, "tactical_tags", []) or [])
+        text = getattr(move, "coach_text", "") or "No tactical explanation available."
+        if tags:
+            text = f"<b>{tags}</b><br>{text}"
+        self.coach_card.setText(text)
+
+    def step_moment(self, delta: int) -> None:
+        count = self.moment_list.count()
+        if count <= 0:
+            return
+        current = self.moment_list.currentRow()
+        target = max(0, min(count - 1, current + delta)) if current >= 0 else (0 if delta >= 0 else count - 1)
+        self.moment_list.setCurrentRow(target)
+
+    def export_pgn(self) -> None:
+        path, _ = QFileDialog.getSaveFileName(self, "Export annotated PGN", "",
+                                              "PGN files (*.pgn)")
+        if not path:
+            return
+        text = annotated_pgn(self.logger)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(text)
+
+    def copy_pgn(self) -> None:
+        QApplication.clipboard().setText(annotated_pgn(self.logger))
+
+    def analyse_missing(self) -> None:
+        jobs = []
+        for seg in self.logger.segments:
+            board = seg.board.copy(stack=False)
+            for move in seg.moves:
+                before = chess.Board()
+                before.set_epd(move.key_before)
+                if move.cp_before is None or move.cp_after is None:
+                    jobs.append((before, chess.Move.from_uci(move.uci)))
+        if not jobs:
+            return
+        if self.missing_thread is not None and self.missing_thread.isRunning():
+            self.missing_thread.cancel()
+            return
+        self.missing_thread = MissingPlyThread(jobs, self.engine, self)
+        self.missing_thread.done.connect(lambda: setattr(self.missing_thread, "cancelled", False))
+        self.missing_thread.start()
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Module: chesscoach.analyzer
+# ═══════════════════════════════════════════════════════════════════════════
+# ═══════════════════════════════════════════════════════════════════════════════
+#  Events / jobs / results passed between threads
+# ═══════════════════════════════════════════════════════════════════════════════
+@dataclass
+class PositionEvent:
+    seq:            int
+    board:          chess.Board
+    placement:      str
+    confidence:     float = 1.0
+    turn_known:     bool = False
+    turn_source:    str = "unknown"
+    my_color:       bool = chess.WHITE
+    black_bottom:   bool = False
+    detected_bb:    Optional[bool] = None
+    orient_conf:    float = 0.0
+    orient_source:  str = "default"
+    move:           Optional[chess.Move] = None
+    moves_sequence: List[chess.Move] = field(default_factory=list)
+    prev_placement: Optional[str] = None
+    gap:            bool = False
+    changed:        bool = True
+    reanalysis:     bool = False
+    wants_arrows:   bool = False
+    wants_eval:     bool = False
+    message:        str = ""
+    terminal:       bool = False
+    terminal_cp:    Optional[float] = None     # White-POV cp when the TRUE position is game over
+    san:            str = ""
+    result:         str = ""                   # declared / auto-declared result ("1-0" | "0-1" | "1/2-1/2")
+
+
+@dataclass
+class Snapshot:
+    """One settled, gate-confirmed board picture (a move was played)."""
+    ts:      float                          # monotonic capture time
+    bgr:     object                         # full board crop (numpy BGR)
+    small:   object = None                  # 32x32 settle frame
+    texture: object = None                  # 8x8 square texture (optional)
+    verdict: Optional["GateVerdict"] = None
+
+
+class PollBackoff:
+    """Queue overflow = the player is faster than capture can keep up: slow the collector down
+    (x1.5 per overflow, up to x3) for SHOT_BACKOFF_SECS, then restore SHOT_POLL."""
+    def __init__(self, base: float = SHOT_POLL):
+        self.base = float(base)
+        self._mult = 1.0
+        self._until = 0.0
+
+    def overflow(self, now: float) -> None:
+        self._mult = min(SHOT_BACKOFF_MAX, self._mult * SHOT_BACKOFF_STEP) if now < self._until \
+            else SHOT_BACKOFF_STEP
+        self._until = now + SHOT_BACKOFF_SECS
+
+    def poll(self, now: float) -> float:
+        if now >= self._until:
+            self._mult = 1.0
+        return self.base * self._mult
+
+
+class EngineHold:
+    """While a burst of queued snapshots is replayed no engine job is submitted; when the queue has
+    drained (and stayed idle for SHOT_LAG) exactly one release() fires, so only the newest board is analysed."""
+    def __init__(self):
+        self.dirty = False
+
+    def hold(self) -> None:
+        self.dirty = True
+
+    def release(self, pending: bool, idle: float) -> bool:
+        if self.dirty and not pending and idle >= SHOT_LAG:
+            self.dirty = False
+            return True
+        return False
+
+
+class ShotQueue:
+    """Thread-safe FIFO of Snapshot objects, one per detected board change."""
+    def __init__(self, maxlen: int = SHOT_QUEUE_MAX, lag: float = SHOT_LAG):
+        self._dq = deque()
+        self._lock = threading.Lock()
+        self.maxlen = int(maxlen)
+        self.lag = float(lag)
+        self.overflowed = 0
+        self.last_activity = 0.0                       # monotonic time of the last push / pop
+        self.stats = {"queued": 0, "replayed": 0, "skipped": 0, "dropped": 0}
+
+    def note(self, name: str, n: int = 1) -> None:
+        with self._lock:
+            self.stats[name] = self.stats.get(name, 0) + n
+
+    def push(self, ts: float, bgr, small=None, texture=None, verdict=None) -> bool:
+        """Queue a snapshot; returns True when the oldest one had to be dropped to make room."""
+        with self._lock:
+            dropped = False
+            if len(self._dq) >= self.maxlen:
+                self._dq.popleft()
+                self.overflowed += 1
+                self.stats["dropped"] += 1
+                dropped = True
+            self._dq.append(Snapshot(ts, bgr, small, texture, verdict))
+            self.stats["queued"] += 1
+            self.last_activity = time.monotonic()
+            return dropped
+
+    def pop(self) -> Optional["Snapshot"]:
+        with self._lock:
+            if not self._dq:
+                return None
+            self.last_activity = time.monotonic()
+            return self._dq.popleft()
+
+    def idle_for(self, now: Optional[float] = None) -> float:
+        """Seconds since the queue was last touched (large when never)."""
+        now = time.monotonic() if now is None else now
+        return now - self.last_activity
+
+    def stats_line(self) -> str:
+        with self._lock:
+            st = dict(self.stats)
+        return (f"queue stats: queued {st['queued']} · replayed {st['replayed']} · "
+                f"skipped {st['skipped']} · dropped {st['dropped']}")
+
+    def clear(self):
+        with self._lock:
+            self._dq.clear()
+
+    def __len__(self):
+        with self._lock:
+            return len(self._dq)
+
+    def pending(self, now: Optional[float] = None) -> bool:
+        """True when the reader should drain the queue: two or more snapshots are waiting,
+        or the only one has been waiting longer than `lag` (the live reader is behind)."""
+        with self._lock:
+            if not self._dq:
+                return False
+            if len(self._dq) >= 2:
+                return True
+            now = time.monotonic() if now is None else now
+            return now - self._dq[0].ts >= self.lag
+
+
+class ShotCollector(threading.Thread):
+    """Watches the detected board on its own screen grabber and queues one snapshot every time
+    the board changes and then holds still (= a move was played). Works while the analyzer is
+    busy recognising, so quick moves in fast games are not lost."""
+    def __init__(self, owner):
+        super().__init__(daemon=True, name="ShotCollector")
+        self._owner = owner
+        self._halt = False
+
+    def halt(self):
+        self._halt = True
+
+    @staticmethod
+    def _queue(owner, backoff: "PollBackoff", now: float, bgr, small, verdict) -> bool:
+        """Queue one confirmed snapshot; True when the oldest was dropped (and backoff started)."""
+        dropped = owner._shots.push(now, bgr, small, None, verdict)
+        if dropped:
+            backoff.overflow(now)
+        try:
+            owner.snapshot_queued.emit(len(owner._shots))
+        except Exception:
+            pass
+        return dropped
+
+    @staticmethod
+    def _warn(owner, now: float, last: float) -> float:
+        if now - last > 4.0:
+            owner.log_message.emit(f"[{time.strftime('%H:%M:%S')}] Snapshot queue full — dropped the oldest "
+                                   f"(playing faster than the board can be read); capture slowed briefly.")
+            file_log("snapshot queue overflow: oldest dropped")
+            return now
+        return last
+
+    def run(self):
+        owner = self._owner
+        try:
+            factory = owner._frame_source_factory or getattr(mss, "MSS", None) or mss.mss
+            with factory() as sct:
+                prev = last_q = None
+                changed = False
+                stable_since = None
+                geom_ts = None
+                gate = MoveGate(owner._cursor, parent=owner._gate)      # own baseline: last QUEUED snapshot
+                backoff = PollBackoff()
+                last_warn = 0.0
+                while owner.running and not self._halt:
+                    geom = owner._geom
+                    if geom is None or not cfg["fast_queue"] or time.monotonic() < owner._own_anim_until:
+                        prev = None
+                        time.sleep(0.05)
+                        continue
+                    if geom.timestamp != geom_ts:                 # board (re)detected: start fresh
+                        geom_ts = geom.timestamp
+                        prev = last_q = None
+                        changed, stable_since = False, None
+                        gate.reset()
+                    x, y, w, h = geom.physical
+                    try:
+                        bgr = shot_to_bgr(sct.grab({"left": x, "top": y, "width": w, "height": h}))
+                    except Exception:
+                        time.sleep(0.1)
+                        continue
+                    now = time.monotonic()
+                    small = settle_pixels(bgr)
+                    gated = bool(cfg["move_gate"])
+                    if gated and not gate.has_baseline():
+                        gate.set_baseline(small, bgr)
+                    if prev is not None:
+                        if squares_moved(prev, small) > 0:
+                            changed, stable_since = True, None
+                        elif changed:
+                            if stable_since is None:
+                                stable_since = now
+                            if now - stable_since >= SHOT_SETTLE:
+                                if last_q is not None and squares_moved(last_q, small) == 0:
+                                    changed, stable_since = False, None      # back to the last queued picture
+                                elif not gated:
+                                    changed, stable_since = False, None
+                                    if self._queue(owner, backoff, now, bgr, small, None):
+                                        last_warn = self._warn(owner, now, last_warn)
+                                    last_q = small
+                                else:
+                                    # cursor + piece checks: queue only a CONFIRMED move (a piece in hand
+                                    # or a highlight is not one). A doubtful change is re-checked every
+                                    # poll and let through after GATE_MAX_HOLD, so nothing is ever lost.
+                                    gv = gate.check(small, bgr, geom.physical, now)
+                                    if gv.go:
+                                        changed, stable_since = False, None
+                                        if self._queue(owner, backoff, now, bgr, small, gv):
+                                            last_warn = self._warn(owner, now, last_warn)
+                                        last_q = small
+                                        gate.set_baseline(small, bgr)
+                    prev = small
+                    time.sleep(backoff.poll(time.monotonic()))
+        except Exception as exc:
+            owner.log_message.emit(f"Snapshot queue stopped: {exc}")
+
+
+def _piece_diff(a: dict, b: dict) -> int:
+    return sum(1 for sq in (a.keys() | b.keys()) if a.get(sq) != b.get(sq))
+
+
+def replay_snapshots(q: "ShotQueue", placement_of, tracker: "TurnTracker",
+                     last_placement: Optional[str] = None, last_ts: float = 0.0) -> List["TrackResult"]:
+    """Drain `q` oldest-first. Each snapshot is turned into a placement by `placement_of(snapshot)` and fed
+    to `tracker.update()` exactly once, in order. Snapshots older than the last accepted one or with an
+    unchanged placement are skipped. (The analyzer applies the same rules inside _cycle_queued; this is the
+    headless form used by --selftest.)"""
+    out: List[TrackResult] = []
+    while True:
+        snap = q.pop()
+        if snap is None:
+            return out
+        if snap.ts <= last_ts:
+            q.note("skipped")
+            continue
+        placement = placement_of(snap)
+        if placement == last_placement:
+            q.note("skipped")
+            continue
+        q.note("replayed")
+        out.append(tracker.update(placement))
+        last_placement, last_ts = placement, snap.ts
+
+
+def repair_noisy_read(read: "chess.Board", baseline: Optional["chess.Board"]) -> Optional[str]:
+    """An arrow / highlight drawn on the page can make the vision model see extra pieces, so the
+    read is illegal. Look for the legal position nearest to the read among the confirmed baseline
+    (or the standard start when there is none) and everything up to two plies after it.
+    Returns that position's placement only if it is close (<= REPAIR_MAX_DIFF squares) and clearly
+    closer than the runner-up; otherwise None."""
+    try:
+        if baseline is None:
+            roots = [chess.Board()]
+        else:
+            first = baseline.copy(stack=False)
+            other = baseline.copy(stack=False)
+            other.turn = not baseline.turn                       # the turn may not be proven
+            other.ep_square = None
+            roots = [first, other]
+        seen = {}
+        frontier = []
+        for r in roots:
+            key = r.board_fen()
+            if key not in seen:
+                seen[key] = r.piece_map()
+                frontier.append(r)
+        for _ply in range(2):
+            nxt = []
+            for b in frontier:
+                for mv in list(b.legal_moves):
+                    c = b.copy(stack=False)
+                    c.push(mv)
+                    key = c.board_fen()
+                    if key not in seen:
+                        seen[key] = c.piece_map()
+                        nxt.append(c)
+            frontier = nxt
+        rm = read.piece_map()
+        ranked = sorted((_piece_diff(rm, pm), key) for key, pm in seen.items())
+        best_d, best_key = ranked[0]
+        if best_d > REPAIR_MAX_DIFF:
+            return None
+        if len(ranked) > 1 and ranked[1][0] - best_d < REPAIR_MIN_MARGIN:
+            return None
+        return best_key
+    except Exception:
+        return None
+
+
+class AnalyzerThread(QThread):
+    phase_changed      = pyqtSignal(str)
+    geometry_ready     = pyqtSignal(object)      # BoardGeometry
+    startup_frame      = pyqtSignal(object)      # first detected board crop, for one-time intro
+    no_board           = pyqtSignal(str)
+    scan_started       = pyqtSignal()            # a capture->recognise cycle is being performed
+    frame_scanned      = pyqtSignal(bool)
+    position_read      = pyqtSignal(object)      # {"fen","confidence"} for the Check-Position viewer
+    position_confirmed = pyqtSignal(object)      # PositionEvent
+    toast              = pyqtSignal(str)         # short notice for the panel toast
+    snapshot_queued    = pyqtSignal(int)         # queue length after a snapshot was queued
+    queue_drained      = pyqtSignal()            # burst over: the newest position is about to be analysed
+    clear_requested    = pyqtSignal(str)
+    read_rejected      = pyqtSignal(str)
+    log_message        = pyqtSignal(str)
+    debug_updated      = pyqtSignal(object)
+    scan_state         = pyqtSignal(str)         # -> ScanOverlay.set_state (queued onto the GUI thread)
+    hover_motion       = pyqtSignal(bool, object) # -> HoverBlurOverlay.set_motion (GUI thread)
+
+    def __init__(self, region_logical, dpr, worker: EngineWorker, depth=DEFAULTS["depth"],
+                 frame_source_factory=None, predictor_override=None, recorder=None):
+        super().__init__()
+        self.dpr = float(dpr)
+        rx, ry, rw, rh = region_logical
+        self._region_phys = (int(round(rx * dpr)), int(round(ry * dpr)),
+                             int(round(rw * dpr)), int(round(rh * dpr)))
+        self.worker  = worker
+        self.depth   = int(depth)
+        self.running = True
+        self._frame_source_factory = frame_source_factory
+        self._predictor_override = predictor_override
+        self._recorder = recorder
+        self._rec_frame_idx = 0
+        self._last_gate_info = (True, False, "none")
+        self._cur_rec_ctx: Optional[dict] = None
+        self._profile_learner = ProfileLearner()
+        self._profile_settle_seconds: Optional[float] = None
+        self._last_settle_elapsed: Optional[float] = None
+
+        self._geom: Optional[BoardGeometry] = None
+        self._base_score: Optional[float] = None
+        self._geom_fail = 0
+        self._redetect = False
+        self._last_detect_t = 0.0
+        self._last_refine_t = time.monotonic()
+        self._bbox_checked = False
+        self._bbox_seeds: List[Tuple[int, int, int]] = []
+        self._noboard_reported = False
+        self._startup_frame_sent = False
+
+        self.tracker = TurnTracker()
+        self._cur_tr: Optional[TrackResult] = None
+        self._orient_score = 0.0
+        self._orient_n = 0
+        self._orient_conf = 0.0
+        self._pending_turn: Optional[bool] = None
+        self._pending_release = False                 # "My turn" pressed again -> back to automatic
+        self._manual_fen: Optional[str] = None        # placement the user declared "my move" for
+        self._last_known_my_color: Optional[bool] = None   # colour backed by override / image
+        self._last_good_turn: Optional[bool] = None        # last side to move that was proven
+        self._stored: Optional[TrackerStore] = None        # persisted baseline (consumed once)
+
+        self._candidate = None
+        self._cand_reads = 0
+        self._last_valid_fen = None
+        self._bad_since = None
+        self._cleared = False
+        self._low_conf = 0
+        self._replan = False
+        self._seq = 0
+        self._last_conf = 0.0
+        self._last_read_emitted = None
+        self._rec_backoff = Backoff()
+        self._detect_ms = 0.0
+        self._detect_method = "-"
+
+        self._settle_prev: Optional[np.ndarray] = None
+        self._settle_since: Optional[float] = None     # monotonic time the current stable run started
+        self._settle_pending = False                   # a change was seen; we are waiting for it to settle
+        self._orient_override_logged = False
+        self._theme_toast_done = False
+        self._pending_fen: Optional[str] = None
+        self._last_perf_skip = 0.0
+        self._read_size_logged = False
+        self._fail_small: Optional[np.ndarray] = None  # last frame that could not be read (no re-scan of it)
+        self._fail_t = -1e9
+        self._quiet_read = False                       # doubtful/forced read: no scan sweep, no orange
+        self._same_reads = 0                           # consecutive reads that only confirmed the old position
+        self.scan_over = None                          # ScanOverlay, wired by bind_scan_overlay()
+        self._moving_since: Optional[float] = None     # board has been changing since (monotonic)
+        self._own_anim_until = 0.0                     # our own sweep is on screen until (only matters if captured)
+        self._last_unsettled_log = 0.0
+        self._qc_bad = False                           # quick_check failing -> persistent red
+        self._read_small: Optional[np.ndarray] = None  # 32x32 of the last ACCEPTED frame
+        self._vet_ref = None            # 32x32 settle frame of the frame the CURRENT baseline was accepted on
+        self._ref_bb = None             # board orientation at that moment
+        self._vet_off = False           # Ctrl+R: skip the pixel check for this read
+        self._accept_n = 0              # incremented whenever _confirm accepts a (non-held) position
+        self._gap_pacer = GapPacer(0.75)
+        self._phantom = PhantomLog(10.0)
+        self._mate_hold = MateHold(1.0)
+        self._explain_memo = {}
+        self._snapshot_bgr: Optional[np.ndarray] = None
+        self._snapshot_fen: Optional[str] = None
+        self._snapshot_conf: float = 0.0
+        self._snapshot_t0: float = 0.0
+        self._snapshot_placement: Optional[str] = None
+        self._snapshot_geom_ts: Optional[float] = None
+        self.hover_over = None
+        self._clock_bottom_active: Optional[bool] = None
+        self._clock_poll_last = 0.0
+        self._clock_votes = []
+        self._cursor = CursorProbe()                   # global pointer / button state (Windows)
+        self._gate = MoveGate(self._cursor)            # cursor + piece checks in front of the recogniser
+        self._last_gate_log = 0.0
+        self._shots = ShotQueue()                      # fast-play snapshots (one per detected move)
+        self._collector: Optional[ShotCollector] = None
+        self._last_shot_ts = 0.0                       # capture time of the last accepted frame
+        self._deferred_jobs = None                     # engine jobs held while the queue drains
+        self._pending_result: Optional[str] = None     # "1-0" | "0-1" | "1/2-1/2" | "" (clear) requested by the user
+        self._force_read = False                       # Ctrl+R: bypass the settle gate for one read
+        self._reset_request = False                    # Ctrl+Shift+R: reset the tracker and re-baseline
+        self._gap_seen: Optional[str] = None           # placement of a gap that would restart history (needs 2 identical)
+        self._gap_diag_fen: Optional[str] = None
+        self._hold = EngineHold()                      # burst: engine jobs held, newest board analysed once
+        self._save_dirty = False                       # tracker baseline not persisted yet (burst)
+        self._last_stats_log = time.monotonic()
+        self._last_queue_log = 0.0
+        self._repair_memo: Dict[tuple, Optional[str]] = {}
+        self._last_repair_log = 0.0
+
+    # ── control from the UI thread ────────────────────────────────────────────
+    def stop(self):
+        self.running = False
+
+    def set_recorder(self, recorder) -> None:
+        self._recorder = recorder
+
+    def reload_site_profile(self) -> None:
+        self._profile_learner.reset_session()
+        self._profile_settle_seconds = None
+        self._gate.use_pieces = True
+        self._gate.hold_seconds = None
+
+    def _emit_rec(self, status: str, reason: str = "", **extra) -> None:
+        ctx, self._cur_rec_ctx = self._cur_rec_ctx, None
+        if ctx is None or self._recorder is None or not self._recorder.active:
+            return
+        ctx["status"] = status
+        if reason:
+            ctx["reason"] = reason
+        ctx.update(extra)
+        self._recorder.record_event(ctx)
+
+    def bind_scan_overlay(self, overlay) -> None:
+        """Colour of the scanner is driven from here. The overlay lives on the GUI thread, so
+        states travel through a signal (Qt widgets / timers must not be touched from run())."""
+        self.scan_over = overlay
+        if overlay is not None:
+            self.scan_state.connect(overlay.set_state)
+
+    def bind_hover_overlay(self, overlay):
+        """Forward motion state to the hover overlay on the GUI thread."""
+        self.hover_over = overlay
+        if overlay is not None:
+            self.hover_motion.connect(overlay.set_motion)
+
+    def _set_scan_state(self, state: str):
+        if self.scan_over is not None:
+            self.scan_state.emit(state)
+
+    def set_depth(self, depth):
+        depth = int(depth)
+        if depth != self.depth:
+            self.depth = depth
+            self._replan = True
+
+    def refresh(self):
+        """A setting changed (side, flip, ...): re-plan the CURRENT position. No re-scan."""
+        self._replan = True
+
+    def set_turn(self, color: bool):
+        """User declares the side to move for the current position (applied on this thread)."""
+        self._pending_turn = bool(color)
+        self._pending_release = False
+        self._replan = True
+
+    def release_turn(self):
+        """Drop the manual "My turn" override and go back to automatic turn handling."""
+        self._pending_release = True
+        self._pending_turn = None
+        self._replan = True
+
+    def request_redetect(self):
+        self._redetect = True
+
+    def declare_result(self, result: str):
+        """User declares the result of the current position ("" clears the declaration)."""
+        self._pending_result = str(result)
+        self._replan = True
+
+    def request_reread(self):
+        self._force_read = True
+
+    def request_replan(self):
+        self._replan = True
+
+    def request_set_fen(self, fen: str):
+        """User supplies the position: used as the next baseline (a unique legal move from the current one is
+        still recognised as a move)."""
+        self._pending_fen = str(fen)
+        self._replan = True
+
+    def _apply_pending_fen(self):
+        fen, self._pending_fen = self._pending_fen, None
+        if fen is None:
+            return
+        try:
+            b = chess.Board(fen)
+        except Exception:
+            self.toast.emit("Invalid FEN")
+            return
+        placement = b.board_fen()
+        tk = self.tracker
+        mv = find_transition(tk.board, placement) if tk.board is not None and tk.turn_known else None
+        if mv is not None:
+            tr = tk.update(placement)
+        else:
+            nb = b.copy(stack=False)
+            tk.board, tk.turn_known, tk.source, tk.gap_count = nb, True, "manual", 0
+            tk.result, tk.result_fen = "", ""
+            tr = TrackResult(nb.copy(stack=False), None, None, False, True, True, "manual")
+        self._last_valid_fen, self._cur_tr, self._gap_seen = placement, tr, None
+        self._vet_ref = None
+        self._ref_bb = None
+        self._mate_hold.clear()
+        self._explain_memo.clear()
+        self._manual_fen = None
+        self._save_tracker()
+        self.log_message.emit(f"[{time.strftime('%H:%M:%S')}] [OVERRIDE] position set from FEN ({tr.source}).")
+        self.toast.emit("Position set")
+        self._publish(tr, reanalysis=False)
+
+    def request_tracker_reset(self):
+        self._reset_request = True
+        self._replan = True
+
+    def _apply_pending_result(self):
+        if self._reset_request:
+            self._reset_request = False
+            self.tracker.reset()
+            self._cur_tr = None
+            self._last_valid_fen = None
+            self._read_small = None
+            self._vet_ref = None
+            self._ref_bb = None
+            self._gap_pacer.reset()
+            self._mate_hold.clear()
+            self._explain_memo.clear()
+            self._manual_fen = None
+            self._gap_seen = None
+            self._gate.reset()
+            self.log_message.emit(f"[{time.strftime('%H:%M:%S')}] [OVERRIDE] tracker reset — re-baselining from the image.")
+            self.toast.emit("Tracker reset")
+            return
+        if self._pending_result is None:
+            return
+        res, self._pending_result = self._pending_result, None
+        if not res:
+            if self.tracker.clear_override():
+                self._save_tracker()
+                self.log_message.emit(f"[{time.strftime('%H:%M:%S')}] [OVERRIDE] result cleared.")
+                self.toast.emit("Result cleared")
+            return
+        ok, msg = self.tracker.declare_terminal(res)
+        if not ok:
+            self.toast.emit(msg)
+            self.log_message.emit(f"[{time.strftime('%H:%M:%S')}] {msg}")
+            return
+        self.log_message.emit(f"[{time.strftime('%H:%M:%S')}] [OVERRIDE] result declared {res}"
+                              + (f" — {msg}" if msg else ""))
+        self.toast.emit(f"Result {res}" + (" (no rule makes it drawn)" if msg else ""))
+        self._save_tracker()
+        self._cur_tr = TrackResult(self.tracker.board.copy(stack=False), None, None, False, False,
+                                   False, "result")
+
+    def _nap(self, seconds):
+        end = time.time() + seconds
+        while self.running and time.time() < end:
+            self.msleep(30)
+
+    def _dlog(self, text):
+        if cfg["debug"]:
+            self.log_message.emit(f"[{time.strftime('%H:%M:%S')}] [debug] {text}")
+
+    # ── bad-read bookkeeping (report once) ────────────────────────────────────
+    def _reset_candidate(self):
+        self._candidate, self._cand_reads = None, 0
+
+    def _note_bad(self, log_text, ui_text):
+        self._reset_candidate()
+        self._snapshot_bgr = None
+        self._snapshot_fen = None
+        self._snapshot_placement = None
+        self._snapshot_geom_ts = None
+        now = time.monotonic()
+        if self._bad_since is None:
+            self._bad_since = now
+        if not self._cleared and now - self._bad_since >= CLEAR_GRACE:
+            self._cleared = True
+            self.log_message.emit(f"[{time.strftime('%H:%M:%S')}] {log_text}")
+            self.clear_requested.emit(ui_text)
+            self._last_valid_fen = None
+            self._vet_ref = None
+            self._ref_bb = None
+            self._mate_hold.clear()
+
+    def _note_good(self):
+        self._bad_since = None
+        self._cleared = False
+        self._rec_backoff.ok()
+
+    def _recog_failure(self, log_text, ui_text) -> float:
+        self.frame_scanned.emit(False)
+        self._set_scan_state("failed")
+        self._settle_pending = True                  # capture / predict error: retry after a settle window
+        _first, delay = self._rec_backoff.fail()
+        self._note_bad(log_text, ui_text)            # logs/reports once after the grace period
+        return delay
+
+    # ── orientation ───────────────────────────────────────────────────────────
+    def _update_orientation(self, est):
+        bb, conf = est
+        if bb is None:
+            return
+        v = (1.0 if bb else -1.0) * conf
+        self._orient_score = v if self._orient_n == 0 else 0.6 * self._orient_score + 0.4 * v
+        self._orient_n += 1
+        self._orient_conf = abs(self._orient_score)
+
+    def _detected_bb(self) -> Optional[bool]:
+        fo = cfg["force_orientation"]
+        if fo in ("white_bottom", "black_bottom"):          # user pinned the orientation: no image opinion
+            if not self._orient_override_logged:
+                self._orient_override_logged = True
+                self.log_message.emit(f"[{time.strftime('%H:%M:%S')}] [OVERRIDE] orientation forced to {fo}")
+            return fo == "black_bottom"
+        if self._orient_n == 0 or abs(self._orient_score) < 0.25:
+            return None
+        return self._orient_score > 0
+
+    def _effective_bb(self) -> bool:
+        det = self._detected_bb()
+        return bool(det if det is not None else False)
+
+    # ── board detection / geometry ────────────────────────────────────────────
+    def _probe_bbox(self, predictor, bgr):
+        """Once: does chessvision expose a board box?  (assumption check, see header)."""
+        self._bbox_checked = True
+        try:
+            pred = predictor.predict(bgr_to_pil(bgr))
+            h, w = bgr.shape[:2]
+            seeds = parse_bbox_candidates(pred, w, h) + parse_bbox_candidates(predictor, w, h)
+            self._bbox_seeds = seeds
+            self.log_message.emit("chessvision exposes a board box; using it as a seed."
+                                  if seeds else
+                                  "chessvision exposes no board box; using OpenCV grid detection.")
+        except Exception as exc:
+            self.log_message.emit(f"chessvision bbox probe failed: {exc}")
+
+    def _detect_board(self, sct, predictor) -> bool:
+        t0 = time.perf_counter()
+        rx, ry, rw, rh = self._region_phys
+        try:
+            bgr = shot_to_bgr(sct.grab({"left": rx, "top": ry, "width": rw, "height": rh}))
+        except Exception as exc:
+            _f, delay = self._rec_backoff.fail()
+            if self._rec_backoff.count == 1:
+                self.log_message.emit(f"Capture failed: {exc}")
+            self._nap(delay)
+            return False
+        t_cap = time.perf_counter()
+
+        hint = None
+        if self._geom is not None:
+            px, py, ps, _ = self._geom.physical
+            hint = (px - rx, py - ry, ps)
+        if not self._bbox_checked and self._geom is None:
+            self._probe_bbox(predictor, bgr)
+        seeds = self._bbox_seeds if self._geom is None else ()
+        res = BoardDetector.detect(bgr, hint, seeds)
+        t_det = time.perf_counter()
+        self._last_detect_t = time.monotonic()
+        self._last_refine_t = self._last_detect_t
+        self._redetect = False
+        self._detect_ms = (t_det - t_cap) * 1000.0
+        self._dlog(f"capture {(t_cap - t0) * 1000:.0f} ms, detect {self._detect_ms:.0f} ms "
+                   f"-> {'none' if res is None else res.method}")
+
+        if res is None:
+            self._geom = None
+            self._vet_ref = None
+            self._ref_bb = None
+            self._snapshot_bgr = None
+            self._snapshot_fen = None
+            self._snapshot_placement = None
+            self._snapshot_geom_ts = None
+            self._set_scan_state("nobard")           # stays red until a board is found again
+            if not self._noboard_reported:
+                self._noboard_reported = True
+                self.log_message.emit("No board found in selection.")
+            self.no_board.emit("No board found in selection")
+            self._nap(NO_BOARD_RETRY)
+            return False
+
+        self._noboard_reported = False
+        self._set_scan_state("idle")
+        self._detect_method = res.method
+        box = snap_board_edges(bgr, (res.x, res.y, res.s))
+        if box != (res.x, res.y, res.s):
+            self._dlog(f"board edges snapped {(res.x, res.y, res.s)} -> {box}")
+        geom = make_geometry(self._region_phys, box, self.dpr, res.method, res.score)
+        if self._geom is not None and geom.close_to(self._geom):
+            # Do NOT adopt the drifted rect. Reuse the prior logical and physical rect exactly.
+            old = self._geom
+            geom = BoardGeometry(old.logical, old.physical, old.square_logical,
+                                 old.square_physical, old.dpr, old.method, time.time(), old.score)
+            self._geom = geom
+            return True
+        self._snapshot_bgr = None
+        self._snapshot_fen = None
+        self._snapshot_placement = None
+        self._snapshot_geom_ts = None
+        self._vet_ref = None
+        self._ref_bb = None
+        self._geom = geom
+        self._base_score = None
+        self._geom_fail = 0
+        self._gate.reset()
+        self._gate.use_pieces = True
+        self._gate.hold_seconds = None
+        self._profile_learner.reset_session()
+        self._profile_settle_seconds = None
+        self._shots.clear()
+        self.geometry_ready.emit(geom)
+        if self._recorder is not None and self._recorder.active:
+            self._recorder.write_meta(geom)
+        if not self._startup_frame_sent:
+            bx, by, bs = box
+            intro = np.ascontiguousarray(bgr[by:by + bs, bx:bx + bs])
+            if intro.size:
+                self._startup_frame_sent = True
+                self.startup_frame.emit(intro)
+        self.log_message.emit(
+            f"[{time.strftime('%H:%M:%S')}] Board {geom.method}: logical={geom.logical} "
+            f"physical={geom.physical} square={geom.square_logical:.1f}px dpr={geom.dpr:g}")
+        return True
+
+    # ── main loop ─────────────────────────────────────────────────────────────
+    def run(self):
+        try:
+            if self._predictor_override is not None:
+                predictor = self._predictor_override
+            else:
+                if not predictor_loaded():
+                    self.phase_changed.emit("loading")
+                predictor = get_predictor()
+        except Exception as exc:
+            self.log_message.emit(f"chessvision failed to load: {exc}")
+            self.read_rejected.emit("chessvision failed to load (see log).")
+            self.phase_changed.emit("error")
+            return
+        self._stored = TrackerStore.load()
+        self.phase_changed.emit("scanning")
+        mss_factory = self._frame_source_factory or getattr(mss, "MSS", None) or mss.mss
+        try:
+            with mss_factory() as sct:
+                self._collector = ShotCollector(self)
+                self._collector.start()
+                while self.running:
+                    if self._geom is None or self._redetect:
+                        if not self._detect_board(sct, predictor):
+                            continue
+                    self._poll_clock_regions(sct)
+                    self._apply_pending_turn()
+                    self._apply_pending_result()
+                    self._apply_pending_fen()
+                    self._flush_deferred()
+                    if self._replan and self._cur_tr is not None and not (
+                            cfg["fast_queue"] and self._shots.pending()):
+                        self._replan = False
+                        self._publish(self._cur_tr, reanalysis=True)
+                    delay = self._cycle(sct, predictor)
+                    self._nap(delay)
+        except Exception as exc:
+            self.log_message.emit(f"Analyzer failed: {exc}\n{traceback.format_exc(limit=3)}")
+        finally:
+            if self._collector is not None:
+                self._collector.halt()
+            self.worker.submit([])
+
+    def _clock_region_physical(self, rect):
+        if not rect: return None
+        if isinstance(rect, str):
+            try: rect=tuple(int(v) for v in rect.split(","))
+            except Exception: return None
+        x,y,w,h=rect; dpr=self.dpr
+        return (int(round(x*dpr)),int(round(y*dpr)),int(round(w*dpr)),int(round(h*dpr)))
+
+    def _poll_clock_regions(self, sct):
+        top=self._clock_region_physical(cfg["clock_top"]); bottom=self._clock_region_physical(cfg["clock_bottom"])
+        if not top or not bottom: return
+        now=time.monotonic()
+        if now-self._clock_poll_last<0.12: return
+        self._clock_poll_last=now
+        try:
+            def white_ratio(rect):
+                shot=np.asarray(sct.grab({"left":rect[0],"top":rect[1],"width":rect[2],"height":rect[3]}))[:,:,:3]
+                # MSS gives BGRA; brightness and low chroma isolate the white active-clock background.
+                mx=shot.max(axis=2); mn=shot.min(axis=2)
+                return float(np.mean((mx>215)&((mx-mn)<38)))
+            rt,rb=white_ratio(top),white_ratio(bottom)
+            active=None
+            if rt>0.45 and rt>rb+0.18: active=False # top clock is opponent: not our turn
+            elif rb>0.45 and rb>rt+0.18: active=True # bottom clock is ours
+            self._clock_votes.append(active); self._clock_votes=self._clock_votes[-5:]
+            known=[v for v in self._clock_votes if v is not None]
+            if len(known)>=3 and known[-3:]==[known[-1]]*3:
+                if self._clock_bottom_active!=known[-1]:
+                    self._clock_bottom_active=known[-1]
+                    cfg["clock_turn"]=bool(known[-1])
+                    self.log_message.emit(f"Clock confirms {'YOUR' if known[-1] else 'OPPONENT'} turn (top {rt:.0%}, bottom {rb:.0%}).")
+        except Exception as exc:
+            file_log(f"Clock poll failed: {exc}")
+
+    def _apply_pending_turn(self):
+        """Apply the user's "My turn" declaration to the tracker (on this thread only)."""
+        if self._pending_release:
+            self._pending_release = False
+            self._manual_fen = None
+            if self._cur_tr is not None and self.tracker.source == "manual":
+                self.tracker.source = "history"
+                self._cur_tr = TrackResult(self._cur_tr.board, self._cur_tr.prev_board, None,
+                                           False, False, self._cur_tr.turn_known, "history")
+            return
+        if self._pending_turn is None:
+            return
+        color, self._pending_turn = self._pending_turn, None
+        if self._cur_tr is None or not self.tracker.set_turn(color):
+            return
+        self._manual_fen = self.tracker.board.board_fen()   # override holds until the position changes
+        self.log_message.emit(f"[{time.strftime('%H:%M:%S')}] Side to move set manually: "
+                              f"{'White' if color == chess.WHITE else 'Black'}.")
+        self._save_tracker()
+        b = self.tracker.board
+        self._cur_tr = TrackResult(b.copy(stack=False), self._cur_tr.prev_board, None,
+                                   False, False, True, "manual")
+
+    def _explained_by_one_move(self, placement: str) -> bool:
+        """True when `placement` is exactly one legal move away from the confirmed position."""
+        b = self.tracker.board
+        if b is None:
+            return False
+        try:
+            if self.tracker.turn_known:
+                return find_transition(b, placement) is not None
+            hits = 0
+            for c in (chess.WHITE, chess.BLACK):
+                t = b.copy(stack=False)
+                t.turn = c
+                t.ep_square = None
+                hits += find_transition(t, placement) is not None
+            return hits == 1
+        except Exception:
+            return False
+
+    def _can_redetect(self) -> bool:
+        return time.monotonic() - self._last_detect_t >= REDETECT_MIN_GAP
+
+    def _flush_deferred(self):
+        """During a burst no engine job runs. Once the queue is empty and idle, the newest position is
+        re-published (arrows + eval + engine jobs) exactly once, and the tracker baseline is persisted."""
+        pending = self._shots.pending()
+        if self._hold.release(pending, self._shots.idle_for()):
+            self._deferred_jobs = None
+            self._replan = True                          # next loop: _publish(newest, reanalysis) -> one Job set
+            self.queue_drained.emit()
+        if self._save_dirty and not pending:
+            self._save_dirty = False
+            self._save_tracker()
+        if cfg["debug"]:
+            now = time.monotonic()
+            if now - self._last_stats_log >= SHOT_STATS_PERIOD:
+                self._last_stats_log = now
+                if any(self._shots.stats.values()):
+                    self.log_message.emit(f"[{time.strftime('%H:%M:%S')}] {self._shots.stats_line()}")
+
+    def _cycle(self, sct, predictor) -> float:
+        if cfg["fast_queue"] and self._shots.pending():      # lagging behind a fast game: catch up in order
+            d = self._cycle_queued(sct, predictor)
+            if d is not None:
+                return d
+        geom = self._geom
+        T0 = time.perf_counter()
+        x, y, w, h = geom.physical
+        try:
+            bgr = shot_to_bgr(sct.grab({"left": x, "top": y, "width": w, "height": h}))
+        except Exception as exc:
+            return self._recog_failure(f"Capture failed: {exc}", "Could not capture the screen.")
+        T1 = time.perf_counter()
+        t_cap = time.monotonic()
+        if cfg["fast_queue"] and self._shots.pending():      # snapshots queued meanwhile are older: read those first
+            return 0.0
+
+        # still exactly the board?  (moved / resized / covered)
+        ok, gscore = BoardDetector.quick_check(bgr, self._base_score)
+        if self._base_score is None and ok:
+            self._base_score = gscore
+        if not ok:
+            self._geom_fail += 1
+            self._qc_bad = True
+            self._set_scan_state("nobard")           # board moved away / covered: red until it is back
+            if self._geom_fail >= 2 and self._can_redetect():
+                self._redetect = True
+                return 0.0
+        else:
+            self._geom_fail = 0
+            if self._qc_bad:
+                self._qc_bad = False
+                self._set_scan_state("idle")
+            prof = self._profile_learner.on_board_frame(bgr, self._gate)
+            if prof is not None:
+                self._profile_settle_seconds = prof.settle_seconds
+                self.log_message.emit(
+                    f"[{time.strftime('%H:%M:%S')}] [CALIB] applied profile '{prof.name}' "
+                    f"(pieces={prof.use_pieces}, settle={prof.settle_seconds:.3f}s)")
+                self.toast.emit(f"Calibration loaded: {prof.name}")
+        T2 = time.perf_counter()
+
+        # ── settle gate: only recognise once the board has stopped changing ──────
+        # (a failed quick_check keeps its red state: the gate does not overwrite it)
+        def gate_state(state):
+            if ok:
+                self._set_scan_state(state)
+
+        now = time.monotonic()
+        if now < self._own_anim_until:               # our own sweep is in the capture: don't judge it
+            return SETTLE_NAP
+        small = settle_pixels(bgr)
+        moved = squares_moved(self._settle_prev, small)
+        self._settle_prev = small
+        if self.hover_over is not None:
+            self.hover_motion.emit(moved > 0, bgr if moved > 0 else None)
+        force = False
+        user_force = self._force_read                # Ctrl+R: one read right now, no settle / gate / cache
+        if user_force:
+            self._force_read = False
+            self._vet_off = True
+            force = True
+            self._moving_since = self._settle_since = None
+            self._settle_pending = False
+            self._snapshot_t0 = -1e9                 # do not reuse the validated snapshot
+            self._candidate = None
+        if moved > 0 and not user_force:             # something is still moving on the board
+            if self._moving_since is None:
+                self._moving_since = now
+            if now - self._moving_since < SETTLE_MAX_WAIT * min(4, 1 + self._same_reads):
+                self._settle_since = None
+                self._settle_pending = True
+                gate_state("idle")                   # blue: nothing to do, board is in motion
+                return SETTLE_NAP
+            # never settles (ambient animation, or our own overlay visible to the capture)
+            force = True
+            self._moving_since = None
+            self._settle_pending = False
+            self._settle_since = None
+            if now - self._last_unsettled_log > 30.0:
+                self._last_unsettled_log = now
+                self.log_message.emit(f"[{time.strftime('%H:%M:%S')}] Board did not settle "
+                                      f"({moved} squares still changing) - reading anyway.")
+        else:
+            self._moving_since = None
+        if not force:
+            if self._settle_pending:
+                if self._settle_since is None:
+                    self._settle_since = now
+                settle_sec = (self._profile_settle_seconds if self._profile_settle_seconds is not None
+                              else SETTLE_SECONDS)
+                if now - self._settle_since < settle_sec:
+                    return SETTLE_NAP                # (orange is reserved for a real recognition)
+                # stable long enough - fall through to recognition
+                self._last_settle_elapsed = now - self._settle_since
+                self._settle_pending = False
+                self._settle_since = None
+            elif self._candidate is None and self.tracker.gap_count == 0:
+                self._maybe_declare_mate(now)
+                return POLL_WATCH                    # nothing changed, nothing pending
+            # else: a debounce run / held gap is still being confirmed -> keep reading the
+            # (unchanged) board, otherwise cfg["debounce"] > 1 could never be reached.
+
+        # settled, but pixel-identical to the frame we already accepted: nothing to read
+        if (not user_force and cfg["perf_skip_identical"] and self._candidate is None
+                and self.tracker.gap_count == 0
+                and self._last_valid_fen is not None and self._read_small is not None
+                and squares_moved(self._read_small, small) == 0):
+            if cfg["debug"] and now - self._last_perf_skip > 5.0:
+                self._last_perf_skip = now
+                self._dlog("[PERF] recognition skipped (identical frame)")
+            gate_state("idle")
+            self._maybe_declare_mate(now)
+            return POLL_WATCH
+
+        # ── movement gate: the board changed and settled - but is it a COMPLETED piece move? ──
+        # (cursor check, piece-hover check, "something left a square and arrived on another").
+        # Nothing is recognised, no FEN is made and the engine is not touched until it is.
+        self._quiet_read = bool(force) and not user_force
+        self._last_gate_info = (True, bool(force), "forced" if force else "bypass")
+        if (cfg["move_gate"] and not force and self._candidate is None and self.tracker.gap_count == 0
+                and self._gate.has_baseline()):
+            gv = self._gate.check(small, bgr, geom.physical, now)
+            self._last_gate_info = (bool(gv.go), bool(gv.forced), str(gv.reason))
+            if not gv.go:
+                self._settle_pending = True          # keep watching; re-check after a fresh settle window
+                self._settle_since = None
+                gate_state("idle")
+                if cfg["debug"] and now - self._last_gate_log > 2.0:
+                    self._last_gate_log = now
+                    self._dlog(f"gate HOLD: {gv.reason}")
+                return SETTLE_NAP
+            if gv.forced:
+                self._quiet_read = True
+                self._dlog(f"gate forced through: {gv.reason}")
+
+        return self._recognise_and_confirm(sct, predictor, bgr, small, gscore, T0, T1, T2, t_cap)
+
+    def _cycle_queued(self, sct, predictor) -> Optional[float]:
+        """Read the oldest queued snapshot (already settled by the collector) through the same
+        recognise -> validate -> track -> publish path as a live frame."""
+        self._vet_off = False
+        shot = self._shots.pop()
+        if shot is None:
+            return None
+        ts, bgr = shot.ts, shot.bgr
+        if ts <= self._last_shot_ts:
+            self._shots.note("skipped")
+            return 0.0                                      # older than a frame we already accepted
+        small = shot.small if shot.small is not None else settle_pixels(bgr)
+        if self._read_small is not None and squares_moved(self._read_small, small) == 0:
+            self._shots.note("skipped")
+            return 0.0                                      # same picture as the accepted frame
+        self._shots.note("replayed")
+        if shot.verdict is not None:
+            self._last_gate_info = (bool(shot.verdict.go), bool(shot.verdict.forced), str(shot.verdict.reason))
+        else:
+            self._last_gate_info = (True, False, "queued")
+        n = len(self._shots)
+        now = time.monotonic()
+        if n >= 1 and now - self._last_queue_log > 4.0:
+            self._last_queue_log = now
+            self.log_message.emit(f"[{time.strftime('%H:%M:%S')}] Fast play: {n + 1} board snapshots "
+                                  f"queued — reading them in order.")
+        t = time.perf_counter()
+        delay = self._recognise_and_confirm(sct, predictor, bgr, small, float(self._base_score or 0.0),
+                                            t, t, t, ts, queued=True)
+        return 0.0 if self._shots.pending() else delay
+
+    def _read_image(self, bgr: np.ndarray) -> np.ndarray:
+        """Recognition works on a smaller copy of the crop (512..720 px); capture and detection stay full size."""
+        if not cfg["perf_downscale"] or self._geom is None:
+            return bgr
+        h, w = bgr.shape[:2]
+        side = min(h, w)
+        target = min(720, max(512, int(self._geom.square_physical * 4)))
+        if side <= target * 1.15:
+            return bgr
+        f = target / float(side)
+        out = cv2.resize(bgr, (max(1, int(w * f)), max(1, int(h * f))), interpolation=cv2.INTER_AREA)
+        if not self._read_size_logged:
+            self._read_size_logged = True
+            self.log_message.emit(f"[{time.strftime('%H:%M:%S')}] [PERF] reading boards at {out.shape[1]}x{out.shape[0]} "
+                                  f"(capture {w}x{h}).")
+        return out
+
+    def _repair_noisy_read(self, rb, placement) -> Optional[str]:
+        base = self.tracker.board
+        key = (placement, base.board_fen() if base is not None else "")
+        if key in self._repair_memo:
+            fixed = self._repair_memo[key]
+        else:
+            fixed = repair_noisy_read(rb, base)
+            if len(self._repair_memo) > 32:
+                self._repair_memo.clear()
+            self._repair_memo[key] = fixed
+        now = time.monotonic()
+        if fixed is not None and now - self._last_repair_log > 5.0:
+            self._last_repair_log = now
+            self.log_message.emit(f"[{time.strftime('%H:%M:%S')}] Read was illegal (an arrow or highlight "
+                                  f"on the board?) — matched the nearest legal position instead.")
+        return fixed
+
+    def _explains_cached(self, placement: str) -> bool:
+        key = (self.tracker.board.board_fen() if self.tracker.board is not None else "", placement,
+               self.tracker.turn_known)
+        hit = self._explain_memo.get(key)
+        if hit is None:
+            if len(self._explain_memo) > 64:
+                self._explain_memo.clear()
+            hit = self._explain_memo[key] = self.tracker.explains(placement)
+        return hit
+
+    def _vet_placement(self, placement: str, small, bgr) -> str:
+        """Check unexplained reads for pixel-supported changes and piece-like texture."""
+        tk = self.tracker
+        if (not cfg["phantom_guard"] or self._vet_off or self._last_valid_fen is None
+                or tk.board is None or tk.result or self._explains_cached(placement)):
+            return placement
+        base_pm = board_from_placement(self._last_valid_fen).piece_map()
+        pm = board_from_placement(placement).piece_map()
+        bb = self._effective_bb()
+        changed = None
+        if self._vet_ref is not None and bb is not None and bb == self._ref_bb:
+            changed = changed_squares(self._vet_ref, small, bool(bb), SETTLE_PIXEL_THR)
+        kinds, squares = [], []
+        vetted = vet_read(base_pm, pm, changed)
+        if vetted.kind != "pass":
+            pm, kinds, squares = vetted.pieces, kinds + [vetted.kind], squares + list(vetted.ignored)
+        if bb is not None:
+            scores = occupancy_scores(square_texture(bgr), bool(bb))
+            trusted = None if changed is None else frozenset(range(64)) - changed
+            threshold = calibrate_occupancy(scores, base_pm, trusted)
+            pm2, vetoed = veto_flat(base_pm, pm, scores, threshold, changed)
+            if vetoed:
+                pm, kinds, squares = pm2, kinds + ["flat"], squares + list(vetoed)
+        if not kinds:
+            return placement
+        board = chess.Board(None)
+        board.set_piece_map(pm)
+        cleaned = board.board_fen()
+        if cleaned != self._last_valid_fen and not self._explains_cached(cleaned):
+            return placement
+        names = ", ".join(chess.square_name(sq) for sq in sorted(set(squares))[:6])
+        line = self._phantom.note(kinds[0], f"{'+'.join(kinds)} ({names})", time.monotonic())
+        if line:
+            self.log_message.emit(f"[{time.strftime('%H:%M:%S')}] {line}")
+        return cleaned
+
+    def _maybe_declare_mate(self, now: float) -> None:
+        tk = self.tracker
+        if (not cfg["auto_declare_mate"] or tk.board is None or tk.result or not tk.turn_known
+                or not self._mate_hold.armed()):
+            return
+        if not self._mate_hold.ready(tk.board.board_fen(), now):
+            return
+        if not tk.board.is_checkmate():
+            self._mate_hold.clear()
+            return
+        result = "1-0" if tk.board.turn == chess.BLACK else "0-1"
+        self.declare_result(result)
+        self._mate_hold.clear()
+
+    def _recognise_and_confirm(self, sct, predictor, bgr, small, gscore, T0, T1, T2, cap_ts,
+                               queued=False) -> float:
+        # ── recognition: reuse the validated snapshot while this candidate/geometry is stable ──
+        T2r = time.perf_counter()
+        now = time.monotonic()
+        cache_valid = (
+            not queued
+            and self._snapshot_fen is not None
+            and self._snapshot_placement == self._candidate
+            and now - self._snapshot_t0 < SNAPSHOT_FRESHNESS
+            and self._geom is not None
+            and self._geom.timestamp == self._snapshot_geom_ts
+        )
+        if cache_valid:
+            fen, conf = self._snapshot_fen, self._snapshot_conf
+            self._dlog(f"snapshot hit ({now - self._snapshot_t0:.1f}s old)")
+        else:
+            if (not queued and self._fail_small is not None and now - self._fail_t < FAIL_BACKOFF
+                    and squares_moved(self._fail_small, small) == 0):
+                return POLL_PENDING                  # same unreadable picture: do not scan it again
+            if not self._quiet_read or queued:
+                self.scan_started.emit()
+                self._set_scan_state("scanning")
+            if self._recorder is not None and self._recorder.active:
+                self._rec_frame_idx += 1
+                self._recorder.record_frame(self._rec_frame_idx, bgr)
+                self._cur_rec_ctx = {
+                    "kind": "frame",
+                    "frame_idx": self._rec_frame_idx,
+                    "gate_go": self._last_gate_info[0],
+                    "gate_forced": self._last_gate_info[1],
+                    "gate_reason": self._last_gate_info[2],
+                    "queued": bool(queued),
+                }
+            else:
+                self._cur_rec_ctx = None
+            _t_rec = time.perf_counter()
+            try:
+                work = self._read_image(bgr)
+                try:
+                    prediction = predictor.predict(bgr_to_pil(work))
+                except Exception:
+                    if work is bgr:
+                        raise
+                    prediction = predictor.predict(bgr_to_pil(bgr))      # downscaled read failed: full size
+                fen = prediction.fen
+                conf = float(prediction.confidence)
+                if self._cur_rec_ctx is not None:
+                    self._cur_rec_ctx["fen"] = str(fen)
+                    self._cur_rec_ctx["confidence"] = conf
+                if cfg["perf_log"]:
+                    file_log(f"[PERF] recognition {1000 * (time.perf_counter() - _t_rec):.0f} ms "
+                             f"({work.shape[1]}x{work.shape[0]})")
+            except Exception as exc:
+                self._emit_rec("rejected", reason=f"Recognition failed: {exc}")
+                return self._recog_failure(f"Recognition failed: {exc}", "Could not read board.")
+            # The FEN itself is stored only after all validation checks below pass.
+            self._snapshot_t0 = now
+        T3 = time.perf_counter()
+
+        if conf < cfg["min_conf"] / 100.0:
+            self._emit_rec("rejected", reason="low_conf")
+            self.frame_scanned.emit(False)
+            self._set_scan_state("failed")
+            self._fail_small, self._fail_t = small, time.monotonic()
+            self._settle_pending = True             # keep retrying (feeds the low-conf redetect)
+            self._low_conf += 1
+            if self._low_conf >= 3 and self._can_redetect():
+                self._low_conf = 0
+                self._redetect = True               # confidence dropped: maybe the board moved
+            self._note_bad(f"Low confidence ({conf:.0%}).", "Low confidence — arrows hidden.")
+            return POLL_PENDING
+        self._low_conf = 0
+
+        try:
+            rb = chess.Board(fen)
+        except Exception as exc:
+            self._emit_rec("rejected", reason="bad_fen")
+            self.frame_scanned.emit(False)
+            self._set_scan_state("failed")
+            self._fail_small, self._fail_t = small, time.monotonic()
+            self._note_bad(f"Rejected (bad FEN): {exc}", "Unreadable position.")
+            return POLL_PENDING
+        placement = rb.board_fen()
+        if placement == EMPTY_PLACEMENT:
+            self._emit_rec("rejected", reason="empty_board")
+            self.frame_scanned.emit(False)
+            self._set_scan_state("failed")
+            self._fail_small, self._fail_t = small, time.monotonic()
+            self._note_bad("Board is empty.", "Board is empty — arrows hidden.")
+            return POLL_PENDING
+        repaired = False
+        if (int(rb.status()) & ~int(_STRUCT_BAD | chess.STATUS_OPPOSITE_CHECK
+                                    | chess.STATUS_IMPOSSIBLE_CHECK
+                                    | chess.STATUS_TOO_MANY_CHECKERS)) != 0 \
+                or not position_is_legal(board_from_placement(placement)):
+            fixed = self._repair_noisy_read(rb, placement)
+            if fixed is None:
+                self._emit_rec("rejected", reason="illegal_position")
+                self.frame_scanned.emit(False)
+                self._set_scan_state("failed")
+                self._fail_small, self._fail_t = small, time.monotonic()
+                self._note_bad(f"Invalid position: {fen}",
+                               "Illegal position — is something drawn on the board?")
+                return POLL_PENDING
+            placement, repaired = fixed, True
+
+        # Cache the accepted predictor read so the next few cycles are free; never cache a
+        # rejected FEN or extend freshness just because a cached FEN was reused.
+        if not cache_valid and not repaired:
+            self._snapshot_bgr = bgr.copy()
+            self._snapshot_fen = fen
+            self._snapshot_conf = conf
+            self._snapshot_placement = placement
+            self._snapshot_t0 = time.monotonic()
+            self._snapshot_geom_ts = self._geom.timestamp if self._geom is not None else None
+
+        self._fail_small = None
+        self.frame_scanned.emit(True)
+        self._note_good()
+        self._last_conf = conf
+
+        if cfg["debug"]:
+            self.debug_updated.emit({
+                "conf": conf, "placement": placement,
+                "t_capture": (T1 - T0) * 1000, "t_validate": (T2 - T1) * 1000,
+                "t_recognise": (T3 - T2r) * 1000, "t_cycle": (T3 - T0) * 1000,
+                "detect_method": self._detect_method, "detect_ms": self._detect_ms,
+                "grid_score": gscore, "scan_time": time.strftime("%H:%M:%S"),
+            })
+            self._dlog(f"scan capture {(T1 - T0) * 1000:.0f} ms, validate {(T2 - T1) * 1000:.0f} ms, "
+                       f"recognise {(T3 - T2r) * 1000:.0f} ms, conf {conf:.0%}")
+
+        placement = self._vet_placement(placement, small, bgr)
+        if placement == self._last_valid_fen:
+            self._emit_rec("unchanged", placement=placement)
+            self._reset_candidate()
+            self.tracker.gap_count = 0              # the read is back on the baseline: gaps not consecutive
+            self._set_scan_state("idle")            # nothing new: back to blue
+            self._read_small = small
+            self._vet_ref = small
+            self._ref_bb = self._effective_bb()
+            self._gap_pacer.reset()
+            self._gate.resolve_forced(False)        # the doubtful change was only cosmetic: gate was right
+            self._same_reads += 1
+            self._gate.set_baseline(small, bgr)
+            self._last_shot_ts = max(self._last_shot_ts, cap_ts)
+            if time.monotonic() - self._last_refine_t > REFINE_PERIOD and self._can_redetect():
+                self._redetect = True               # periodic "did the board move?" check
+            return POLL_WATCH
+
+        if placement == self._candidate:
+            self._cand_reads += 1
+        else:
+            self._candidate, self._cand_reads = placement, 1
+        need = int(cfg["debounce"])
+        if need > 1 and self._explained_by_one_move(placement):
+            need = 1                                  # one legal move from the confirmed position: no waiting
+        if self._cand_reads < need:
+            self._emit_rec("debounce", placement=placement)
+            return POLL_PENDING                       # waiting for a move to be confirmed
+
+        self._reset_candidate()
+        self._read_small = small
+        self._same_reads = 0
+        self._gate.set_baseline(small, bgr)
+        self._last_shot_ts = max(self._last_shot_ts, cap_ts)
+        n0 = self._accept_n
+        self._confirm(sct, placement, conf, bgr)
+        if self._accept_n != n0:
+            self._vet_ref = small
+            self._ref_bb = self._effective_bb()
+        if self.tracker.gap_count == 0:
+            self._set_scan_state("confirmed")       # position accepted: green success pop
+        return POLL_WATCH
+
+    # ── confirmed position ────────────────────────────────────────────────────
+    def _try_restore(self, placement: str):
+        """First confirmed placement equals the persisted one -> take its turn (source "persisted")."""
+        st, self._stored = self._stored, None
+        if (st is not None and self.tracker.board is None and st.placement == placement and st.result
+                and st.turn is None):
+            b = board_from_placement(placement)
+            self.tracker.board, self.tracker.turn_known, self.tracker.source = b, False, "result"
+            self.tracker.result, self.tracker.result_fen = st.result, placement
+            self.log_message.emit(f"[{time.strftime('%H:%M:%S')}] [OVERRIDE] result {st.result} restored "
+                                  f"from the previous session.")
+            return
+        if st is None or self.tracker.board is not None or st.placement != placement \
+                or st.turn is None:
+            return
+        b = board_from_placement(placement, st.turn)
+        if not _status_ok(b):
+            return
+        self.tracker.board, self.tracker.turn_known, self.tracker.source = b, True, "persisted"
+        self.log_message.emit(f"[{time.strftime('%H:%M:%S')}] Turn restored from the previous "
+                              f"session ({'White' if st.turn == chess.WHITE else 'Black'} to move).")
+
+    def _save_tracker(self):
+        b = self.tracker.board
+        if b is None:
+            return
+        try:
+            TrackerStore(b.board_fen(), b.turn if self.tracker.turn_known else None,
+                         self.tracker.source, b.ply(), time.time(),
+                         self.tracker.result if self.tracker.result_fen == b.board_fen() else "").save()
+        except Exception as exc:
+            self._dlog(f"tracker save failed: {exc}")
+
+    # ── confirmed position ────────────────────────────────────────────────────
+    def _confirm(self, sct, placement, conf, bgr):
+        self._try_restore(placement)
+        tk = self.tracker
+        if (self._mate_hold.armed() and tk.board is not None
+                and placement != tk.board.board_fen()):
+            self._mate_hold.clear()
+        if tk.result and placement != tk.result_fen:           # the board moved on (new game / takeback)
+            tk.clear_override()
+            self.log_message.emit(f"[{time.strftime('%H:%M:%S')}] [OVERRIDE] result cleared — the position changed.")
+        repaired, prev_gap = False, tk.gap_count
+        if tk.board is not None and not tk.result and not tk.explains(placement):
+            # 1) repair BEFORE the gap counter moves: nearest legal position (baseline / next plies)
+            fixed = self._repair_noisy_read(board_from_placement(placement), placement)
+            if fixed is not None and fixed != placement and tk.explains(fixed):
+                self.log_message.emit(f"[{time.strftime('%H:%M:%S')}] [GAP] repaired read: "
+                                      + "; ".join(diff_squares(fixed, placement)[:4]))
+                placement, repaired = fixed, True
+            else:
+                # 2) diagnosis (once per distinct read): which squares differ, nearest legal moves
+                gap_now = time.monotonic()
+                if cfg["phantom_guard"] and not self._gap_pacer.allow(gap_now):
+                    message = self._phantom.note("paced", "unexplained read paced", gap_now)
+                    if message:
+                        self.log_message.emit(f"[{time.strftime('%H:%M:%S')}] {message}")
+                    return
+                if placement != self._gap_diag_fen:
+                    self._gap_diag_fen = placement
+                    for line in describe_gap(tk.board, placement):
+                        self.log_message.emit(f"[{time.strftime('%H:%M:%S')}] {line}")
+                # 3) a read that would RESTART history must be seen twice in a row, identical
+                if tk.gap_count >= GAP_RESET_LIMIT - 1 and placement != self._gap_seen:
+                    self._gap_seen = placement
+                    self.log_message.emit(f"[{time.strftime('%H:%M:%S')}] [GAP] waiting for the same read "
+                                          f"twice before restarting history.")
+                    self._emit_rec("gap_wait", placement=placement)
+                    return
+        tr = self.tracker.update(placement)
+        if repaired:
+            tk.gap_count = max(0, prev_gap - 1)                 # one jittery frame must not accumulate
+        if not tr.gap:
+            self._gap_seen = None
+            self._gap_pacer.reset()
+        if self._gate.forced_pending and self._gate.resolve_forced(tr.move is not None and not tr.gap):
+            self.log_message.emit(f"[{time.strftime('%H:%M:%S')}] Move gate: the piece check kept doubting real "
+                                  f"moves on this board theme - using the cursor checks only.")
+            if not self._theme_toast_done:
+                self._theme_toast_done = True
+                self.toast.emit("Theme detected — piece check off, cursor checks remain.")
+        if not tr.gap and tr.move is not None:
+            created_prof = self._profile_learner.on_confirmed_move(bgr, self._last_settle_elapsed, self._gate)
+            if created_prof is not None:
+                self._profile_settle_seconds = created_prof.settle_seconds
+                self.log_message.emit(
+                    f"[{time.strftime('%H:%M:%S')}] [CALIB] saved profile '{created_prof.name}' "
+                    f"(pieces={created_prof.use_pieces}, settle={created_prof.settle_seconds:.3f}s)")
+                self.toast.emit(f"Calibration saved: {created_prof.name}")
+        if (cfg["auto_declare_mate"] and not tr.gap and tr.turn_known and not self.tracker.result
+                and tr.board.is_checkmate()):
+            if cfg["phantom_guard"]:
+                if not repaired:
+                    self._mate_hold.arm(tr.board.board_fen(), time.monotonic())
+            else:
+                res = "1-0" if tr.board.turn == chess.BLACK else "0-1"
+                ok, _m = self.tracker.declare_terminal(res)
+                if ok:
+                    self.log_message.emit(f"[{time.strftime('%H:%M:%S')}] [MATE] auto-declared {res}")
+                    self.toast.emit(f"Checkmate — {res}")
+        held = tr.gap and self.tracker.gap_count > 0   # unexplained read: last good baseline kept
+        if not held:
+            self._last_valid_fen = placement            # (a held gap is re-read until it settles)
+            self._accept_n += 1
+            self._cur_tr = tr
+        if tr.gap or not (cfg["fast_queue"] and self._shots.pending()):
+            self._save_tracker()                        # (during a burst: once, when the queue has drained)
+        else:
+            self._save_dirty = True
+        read_board = board_from_placement(placement) if held else tr.board
+        _t_or = time.perf_counter()
+        self._update_orientation(estimate_orientation(bgr, read_board))
+        if cfg["perf_log"]:
+            file_log(f"[PERF] orientation {1000 * (time.perf_counter() - _t_or):.1f} ms")
+        if placement != self._last_read_emitted:
+            self._last_read_emitted = placement
+            self.position_read.emit({"fen": read_board.fen(), "confidence": conf})
+        if tr.gap:
+            if held:
+                self.log_message.emit(f"[{time.strftime('%H:%M:%S')}] Read not explained by one legal "
+                                      f"move ({self.tracker.gap_count}/{GAP_RESET_LIMIT}) — "
+                                      f"keeping the last position.")
+                self._emit_rec("gap_held", placement=placement, tracker_gap=True, gap_count=self.tracker.gap_count)
+                return
+            self.log_message.emit(f"[{time.strftime('%H:%M:%S')}] Position changed by more than "
+                                  f"one legal move — history restarted.")
+        self._publish(tr, reanalysis=not tr.changed)
+        if tr.changed and cfg["debug"] and cfg["debug_frames"]:
+            self._save_debug_frames(sct, bgr, tr.board)
+
+    def _publish(self, tr: TrackResult, reanalysis: bool):
+        """Decide what to show, build the event, submit the (at most two) engine jobs."""
+        self._seq += 1
+        board = tr.board
+        override = cfg["side"]
+        bb = self._effective_bb()
+        det = self._detected_bb()
+        if override == "white":
+            my_color = chess.WHITE
+        elif override == "black":
+            my_color = chess.BLACK
+        else:
+            my_color = chess.BLACK if bb else chess.WHITE
+        # Flip is a player-color toggle only; it does not change board orientation.
+        if cfg["flip"]:
+            my_color = not my_color
+        if override != "auto" or det is not None:
+            self._last_known_my_color = my_color       # a colour backed by an actual opinion
+        manual = False
+        if self._manual_fen is not None:
+            if board.board_fen() == self._manual_fen:
+                manual = True
+            else:
+                self._manual_fen = None                 # a move happened: automatic handling resumes
+        clock_bottom = None if manual else self._clock_bottom_active
+        if override == "auto" and clock_bottom is not None:
+            clock_turn_color = my_color if clock_bottom else (not my_color)
+            if clock_turn_color != board.turn:
+                board = board.copy(stack=False); board.turn = clock_turn_color; board.ep_square = None
+            source = "clock"
+        if tr.turn_known:
+            self._last_good_turn = board.turn
+
+        arrow_board: Optional[chess.Board] = None
+        message, source = "", tr.source
+        if manual:
+            # "My turn" beats clock / orientation / opponent-move handling for this position
+            arrow_board = board.copy(stack=False)
+            arrow_board.turn = my_color
+            arrow_board.ep_square = None
+            source = "manual"
+        elif override != "auto":
+            arrow_board = board.copy(stack=False)
+            if arrow_board.turn != my_color:
+                arrow_board.turn = my_color
+                arrow_board.ep_square = None
+            source = "override"
+        elif clock_bottom is not None:
+            arrow_board = board.copy(stack=False)
+            arrow_board.turn = my_color if clock_bottom else (not my_color)
+            arrow_board.ep_square = None
+            source = "clock"
+        elif tr.turn_known:
+            if board.turn == my_color or cfg["show_opponent"]:
+                arrow_board = board.copy(stack=False)
+            else:
+                message = "Opponent to move — no arrows."
+        else:
+            # turn not proven: never give up on one failed frame -> sticky fallback chain
+            forced: Optional[bool] = None
+            if self._orient_n > 0:                      # a) image orientation opinion exists
+                forced, source = my_color, "orientation"
+            elif self._last_known_my_color is not None:  # b) last colour we were sure about
+                forced, source = self._last_known_my_color, "sticky"
+            elif self._last_good_turn is not None:       #    ... or the last proven side to move
+                forced, source = self._last_good_turn, "sticky"
+            if forced is not None:
+                arrow_board = board.copy(stack=False)
+                if arrow_board.turn != forced:
+                    arrow_board.turn = forced
+                    arrow_board.ep_square = None
+            else:                                       # c) nothing to lean on
+                message = "Turn unclear — press My turn, or wait for a move."
+
+        terminal = False
+        if arrow_board is not None:
+            if not _status_ok(arrow_board):
+                who = "White" if arrow_board.turn == chess.WHITE else "Black"
+                self.read_rejected.emit(f"Illegal with {who} to move.")
+                message, arrow_board = f"Illegal with {who} to move.", None
+            elif arrow_board.is_game_over():
+                terminal, message, arrow_board = True, "Game over in this position.", None
+
+        declared = self.tracker.result if (self.tracker.result
+                                           and board.board_fen() == self.tracker.result_fen) else ""
+        if declared:
+            terminal, arrow_board = True, None
+            message = f"Result: {declared}"
+        true_terminal_cp = terminal_cp_white(board) if tr.turn_known else None
+        if declared:
+            true_terminal_cp = 1000.0 if declared == "1-0" else (-1000.0 if declared == "0-1" else 0.0)
+        jobs: List[Job] = []
+        depth, mpv = self.depth, int(cfg["multipv"])
+        if arrow_board is not None:
+            jobs.append(Job(self._seq, arrow_board, "arrows", depth, mpv, arrow_board.epd()))
+            if cfg["engine_mode"] == "maia":
+                jobs.append(Job(self._seq, arrow_board.copy(stack=False), "maia_eval",
+                                MAIA_EVAL_DEPTH, 1, arrow_board.epd()))
+        burst = bool(cfg["fast_queue"] and self._shots.pending())
+        if burst:                                        # intermediate ply of a fast game: no engine work
+            arrow_board, jobs, message = None, [], "Fast play — catching up…"
+            self._hold.hold()
+        wants_eval = bool(cfg["log_game"]) and tr.turn_known and true_terminal_cp is None and not burst
+        bar_eval = bool(cfg["show_eval_bar"]) and tr.turn_known and true_terminal_cp is None
+        if not burst and (wants_eval or bar_eval) and (arrow_board is None or arrow_board.epd() != board.epd()):
+            jobs.append(Job(self._seq, board.copy(stack=False), "eval", depth, mpv, board.epd()))
+
+        san = ""
+        if tr.move is not None and tr.prev_board is not None:
+            try:
+                san = tr.prev_board.san(tr.move)
+            except Exception:
+                san = tr.move.uci()
+        ev = PositionEvent(
+            seq=self._seq, board=board.copy(stack=False), placement=board.board_fen(),
+            confidence=self._last_conf, turn_known=tr.turn_known, turn_source=source,
+            my_color=my_color, black_bottom=bb, detected_bb=det, orient_conf=self._orient_conf,
+            orient_source=("image" if det is not None else "default"),
+            move=tr.move, moves_sequence=list(tr.moves_sequence),
+            prev_placement=(tr.prev_board.board_fen() if tr.prev_board else None),
+            gap=tr.gap, changed=tr.changed, reanalysis=reanalysis,
+            wants_arrows=arrow_board is not None, wants_eval=wants_eval,
+            message=message, terminal=terminal, terminal_cp=true_terminal_cp, san=san, result=declared)
+        self._emit_rec(
+            "published",
+            tracker_move=(tr.move.uci() if tr.move is not None else ""),
+            tracker_gap=bool(tr.gap),
+            tracker_source=str(tr.source),
+            published={
+                "seq": int(ev.seq),
+                "placement": str(ev.placement),
+                "turn_known": bool(ev.turn_known),
+                "turn_source": str(ev.turn_source),
+                "move": ev.move.uci() if ev.move is not None else "",
+                "gap": bool(ev.gap),
+                "changed": bool(ev.changed),
+                "wants_arrows": bool(ev.wants_arrows),
+                "result": str(ev.result),
+            },
+        )
+        self.position_confirmed.emit(ev)             # UI first, then the engine jobs
+        self._deferred_jobs = None
+        if not burst:
+            self._hold.dirty = False                 # this event carries the engine jobs: nothing left to release
+        self.worker.submit(jobs)                     # (burst: empty list = cancel the stale analysis, no new job)
+
+    # ── debug frames ──────────────────────────────────────────────────────────
+    def _save_debug_frames(self, sct, bgr, board):
+        try:
+            os.makedirs(DEBUG_DIR, exist_ok=True)
+            stamp = time.strftime("%Y%m%d-%H%M%S") + f"_{int((time.time() % 1) * 1000):03d}"
+            rx, ry, rw, rh = self._region_phys
+            region = shot_to_bgr(sct.grab({"left": rx, "top": ry, "width": rw, "height": rh}))
+            ann = bgr.copy()
+            hh, ww = ann.shape[:2]
+            for i in range(9):
+                cv2.line(ann, (int(i * ww / 8), 0), (int(i * ww / 8), hh), (255, 200, 0), 1)
+                cv2.line(ann, (0, int(i * hh / 8)), (ww, int(i * hh / 8)), (255, 200, 0), 1)
+            flipped = self._effective_bb()
+            for sq in chess.SQUARES:
+                f, r = chess.square_file(sq), chess.square_rank(sq)
+                col, row = (7 - f, r) if flipped else (f, 7 - r)
+                cv2.putText(ann, chess.square_name(sq), (int(col * ww / 8) + 3, int(row * hh / 8) + 12),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.35, (0, 255, 255), 1)
+            cv2.putText(ann, board.fen(), (4, hh - 6), cv2.FONT_HERSHEY_SIMPLEX, 0.4, (0, 0, 255), 1)
+            cv2.imwrite(os.path.join(DEBUG_DIR, f"{stamp}_region.png"), region)
+            cv2.imwrite(os.path.join(DEBUG_DIR, f"{stamp}_board.png"), bgr)
+            cv2.imwrite(os.path.join(DEBUG_DIR, f"{stamp}_annot.png"), ann)
+            stamps = sorted({os.path.basename(p).split("_")[0] + "_" + os.path.basename(p).split("_")[1]
+                             for p in glob.glob(os.path.join(DEBUG_DIR, "*_board.png"))})
+            for old in stamps[:-DEBUG_KEEP]:
+                for kind in ("region", "board", "annot"):
+                    try:
+                        os.remove(os.path.join(DEBUG_DIR, f"{old}_{kind}.png"))
+                    except OSError:
+                        pass
+            self._dlog(f"saved debug frames {stamp}")
+        except Exception as exc:
+            self._dlog(f"debug frame save failed: {exc}")
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+#  Game log + accuracy
+# ═══════════════════════════════════════════════════════════════════════════════
+@dataclass
+class LoggedMove:
+    ply:        int
+    color:      bool
+    san:        str
+    uci:        str
+    key_before: str
+    key_after:  str
+    cp_before:  Optional[float] = None      # White POV
+    cp_after:   Optional[float] = None
+    acc:        Optional[float] = None
+    label:      str = ""
+    ep_before:  Optional[float] = None
+    ep_after:   Optional[float] = None
+    ep_loss:    Optional[float] = None
+    tactical_tags: List[str] = field(default_factory=list)
+    coach_text: str = ""
+    key_moment: bool = False
+    phase:      str = ""
+
+
+@dataclass
+class Segment:
+    start_fen:  str
+    board:      chess.Board
+    moves:      List[LoggedMove] = field(default_factory=list)
+    gap_before: bool = False
+
+
+class GameLogger:
+    """
+    Starts from the CURRENT position, appends one entry per confirmed change that is
+    exactly one legal move, marks gaps (never counted for accuracy) by starting a new
+    PGN segment.  Evals come from the single per-position analysis.
+    """
+    def __init__(self):
+        self.active = False
+        self.armed = False
+        self.segments: List[Segment] = []
+        self.gaps = 0
+        self.evals: Dict[str, float] = {}       # epd -> cp (White POV)
+        self.best: Dict[str, str] = {}          # epd -> engine best move (uci)
+        self.result = ""                         # declared result, written to the PGN [Result] tag
+        self.line_cp: Dict[str, Dict[str, float]] = {}   # epd -> {first move uci: cp (White POV)}, best line first
+        self.pv_by_key: Dict[str, List[chess.Move]] = {} # epd -> best principal variation
+        self.edepth: Dict[str, int] = {}        # epd -> depth of the stored evaluation
+        self.my_color = chess.WHITE
+        self.last_saved_moves = -1
+
+    def start(self):
+        self.active, self.armed = True, True
+        self.result = ""
+        self.segments, self.gaps = [], 0
+        self.last_saved_moves = -1
+
+    def stop(self):
+        self.active = self.armed = False
+
+    @property
+    def move_count(self) -> int:
+        return sum(len(s.moves) for s in self.segments)
+
+    def _begin(self, board: chess.Board, gap: bool):
+        b = board.copy(stack=False)
+        self.segments.append(Segment(b.fen(), b, [], gap))
+
+    def opening_name(self) -> str:
+        if not self.segments:
+            return ""
+        seg = self.segments[0]
+        if seg.start_fen != chess.STARTING_FEN:
+            return ""
+        moves = [m.uci for m in seg.moves]
+        return identify_opening(moves, standard_start=True)
+
+    def on_position(self, ev: PositionEvent) -> List[str]:
+        msgs: List[str] = []
+        if not self.active:
+            return msgs
+        self.my_color = ev.my_color
+        if ev.terminal_cp is not None:
+            self.evals[ev.board.epd()] = ev.terminal_cp
+        if self.armed:
+            if not ev.turn_known:
+                return msgs
+            self._begin(ev.board, False)
+            self.armed = False
+            msgs.append("Game log started from the current position.")
+            return msgs
+        if not self.segments:
+            self.armed = True
+            return msgs
+        seg = self.segments[-1]
+        if ev.placement == seg.board.board_fen():
+            return msgs
+        seq: List[chess.Move] = []
+        if ev.moves_sequence and ev.prev_placement == seg.board.board_fen():
+            seq = list(ev.moves_sequence)
+        elif ev.move is not None and ev.prev_placement == seg.board.board_fen():
+            seq = [ev.move]
+        else:
+            recovered = find_transition(seg.board, ev.placement)
+            seq = [recovered] if recovered is not None else []
+        temp = seg.board.copy(stack=False)
+        valid = bool(seq)
+        for mv in seq:
+            if mv not in temp.legal_moves:
+                valid = False
+                break
+            temp.push(mv)
+        if valid and temp.board_fen() == ev.placement:
+            for mv in seq:
+                color = seg.board.turn
+                san = seg.board.san(mv)
+                kb = seg.board.epd()
+                seg.board.push(mv)
+                ka = seg.board.epd()
+                seg.moves.append(LoggedMove(len(seg.moves) + 1, color, san, mv.uci(), kb, ka))
+                if ev.terminal_cp is not None and ev.board.epd() == ka:
+                    self.evals[ka] = ev.terminal_cp
+            self.recompute()
+        else:
+            self.gaps += 1
+            msgs.append("Game log: position changed by more than one legal move — gap marked.")
+            if ev.turn_known:
+                self._begin(ev.board, True)
+            else:
+                self.armed = True
+        return msgs
+
+    def on_result(self, res: AnalysisResult):
+        if not self.active or not res.lines:
+            return
+        d = int(res.depth or 0)
+        if d < self.edepth.get(res.key, -1):
+            return                                   # never replace a deeper evaluation with a shallower one
+        self.edepth[res.key] = d
+        cp = res.cp_white
+        if cp is not None:
+            self.evals[res.key] = cp
+        if res.lines[0].moves:
+            self.best[res.key] = res.lines[0].moves[0].uci()
+            self.pv_by_key[res.key] = list(res.lines[0].moves)
+        # candidate lines of THIS search: compared with each other they carry no cross-search noise
+        lc: Dict[str, float] = {}
+        for ln in res.lines:
+            c = score_cp_white(ln.score) if ln.score is not None else None
+            if ln.moves and c is not None and ln.moves[0].uci() not in lc:
+                lc[ln.moves[0].uci()] = c
+        if lc:
+            self.line_cp[res.key] = lc
+        self.recompute()
+
+    def recompute(self):
+        for seg in self.segments:
+            played: List[str] = []
+            std = seg.start_fen == chess.STARTING_FEN
+            previous: Optional[LoggedMove] = None
+            for m in seg.moves:
+                played.append(m.uci)
+                lc = self.line_cp.get(m.key_before)
+                in_lines = lc is not None and m.uci in lc
+                if in_lines:                         # same search for "best" and "played": no noise
+                    vals = list(lc.values())
+                    m.cp_before, m.cp_after = vals[0], lc[m.uci]
+                else:
+                    m.cp_before = self.evals.get(m.key_before)
+                    m.cp_after = self.evals.get(m.key_after)
+                book = std and is_book_line(played)
+                if m.cp_before is None or m.cp_after is None:
+                    m.acc, m.label = None, ("book" if book else "")
+                    continue
+                b = chess.Board()
+                b.set_epd(m.key_before)
+                m.phase = game_phase(b, m.ply)
+                ep_before = expected_points(pov_cp(m.cp_before, m.color))
+                ep_after = expected_points(pov_cp(m.cp_after, m.color))
+                wb = ep_before * 100.0
+                wa = ep_after * 100.0
+                ep_loss = max(0.0, ep_before - ep_after)
+                loss = ep_loss * 100.0
+                m.ep_before, m.ep_after, m.ep_loss = ep_before, ep_after, ep_loss
+                m.acc = move_accuracy(ep_before, ep_after)
+                m.key_moment = abs(ep_after - ep_before) >= 0.15
+                best_uci = self.best.get(m.key_before)
+                is_best = best_uci == m.uci or (in_lines and loss <= 0.4)
+                sac, gap = False, None
+                if in_lines and is_best:
+                    vals = [win_pct(pov_cp(v, m.color)) for v in lc.values()]
+                    if len(vals) >= 2:
+                        gap = vals[0] - vals[1] if lc and next(iter(lc)) == m.uci else None
+                    if loss <= 1.0:
+                        try:
+                            sac = is_sacrifice(b, chess.Move.from_uci(m.uci))
+                        except Exception:
+                            sac = False
+                forced = b.legal_moves.count() == 1
+                missed_opportunity = False
+                if previous is not None and previous.color != m.color:
+                    prev_chance = expected_points(pov_cp(previous.cp_after or 0.0, m.color))
+                    missed_opportunity = (
+                        previous.label in ("mistake", "blunder")
+                        and (prev_chance >= 0.75)
+                        and ep_after < 0.55
+                    )
+                m.label = classify_move_ex(
+                    loss, is_best, sacrifice=sac, wb=wb, wa=wa, gap=gap,
+                    book=(book and len(played) <= 12), forced=forced,
+                    miss=missed_opportunity, ep_loss=ep_loss)
+                try:
+                    after = b.copy(stack=False)
+                    after.push(chess.Move.from_uci(m.uci))
+                    m.tactical_tags, m.coach_text = tactical_coach(
+                        b, after, chess.Move.from_uci(m.uci),
+                        self.pv_by_key.get(m.key_before, []))
+                except Exception:
+                    m.tactical_tags, m.coach_text = [], ""
+                previous = m
+
+    def accuracy_counts(self) -> Tuple[int, int]:
+        """Counts of evaluated moves (you, opponent), excluding missing evaluations."""
+        you = opp = 0
+        for seg in self.segments:
+            for m in seg.moves:
+                if m.acc is not None:
+                    if m.color == self.my_color:
+                        you += 1
+                    else:
+                        opp += 1
+        return you, opp
+
+
+    def accuracy(self) -> Tuple[Optional[float], Optional[float]]:
+        """-> (you, opponent), using volatility-weighted accuracy."""
+        by = {chess.WHITE: [], chess.BLACK: []}
+        for seg in self.segments:
+            for m in seg.moves:
+                if m.acc is not None:
+                    by[m.color].append(m.acc)
+        return weighted_accuracy(by[self.my_color]), weighted_accuracy(by[not self.my_color])
+
+    def accuracy_by_phase(self) -> Dict[str, Tuple[Optional[float], Optional[float]]]:
+        """-> opening/middlegame/endgame accuracy for (you, opponent)."""
+        result: Dict[str, Tuple[Optional[float], Optional[float]]] = {}
+        for phase in ("opening", "middlegame", "endgame"):
+            by = {chess.WHITE: [], chess.BLACK: []}
+            for seg in self.segments:
+                for m in seg.moves:
+                    if m.phase == phase and m.acc is not None:
+                        by[m.color].append(m.acc)
+            result[phase] = (
+                weighted_accuracy(by[self.my_color]),
+                weighted_accuracy(by[not self.my_color]),
+            )
+        return result
+
+    def last_label(self) -> str:
+        for seg in reversed(self.segments):
+            for m in reversed(seg.moves):
+                if m.label:
+                    return m.label
+        return ""
+
+    def to_pgn(self) -> str:
+        out = []
+        now = datetime.now()
+        for seg in self.segments:
+            if not seg.moves:
+                continue
+            start = chess.Board(seg.start_fen)
+            game = chess.pgn.Game()
+            game.setup(start)
+            game.headers["Event"]  = "ChessOracle game"
+            game.headers["Site"]   = "ChessOracle"
+            game.headers["Date"]   = now.strftime("%Y.%m.%d")
+            game.headers["Round"]  = "-"
+            game.headers["White"]  = "?"
+            game.headers["Black"]  = "?"
+            game.headers["Result"] = self.result or "*"
+            opening = identify_opening([m.uci for m in seg.moves],
+                                     standard_start=(seg.start_fen == chess.STARTING_FEN))
+            if opening:
+                game.headers["Opening"] = opening
+            game.headers["SetUp"]  = "1"
+            game.headers["FEN"]    = seg.start_fen
+            if seg.gap_before:
+                game.comment = "Continues after a gap (position changed by more than one move)."
+            node = game
+            for m in seg.moves:
+                node = node.add_variation(chess.Move.from_uci(m.uci))
+                bits = [m.uci]
+                if m.cp_after is not None:
+                    bits.append(f"eval {m.cp_after / 100:+.2f}")
+                if m.label:
+                    bits.append(m.label)
+                if getattr(m, "coach_text", ""):
+                    bits.append(m.coach_text)
+                node.comment = " ".join(bits)
+            out.append(game.accept(chess.pgn.StringExporter(headers=True, variations=True,
+                                                            comments=True)))
+        return "\n\n".join(out) + ("\n" if out else "")
+
+    def write_pgn(self) -> Optional[str]:
+        text = self.to_pgn()
+        if not text:
+            return None
+        os.makedirs(GAMES_DIR, exist_ok=True)
+        path = os.path.join(GAMES_DIR, datetime.now().strftime("%Y%m%d-%H%M%S") + ".pgn")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        self.last_saved_moves = self.move_count
+        return path
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -7587,7 +8766,7 @@ class HoverBlurOverlay(BoardOverlay):
 
 
 class ArrowOverlay(BoardOverlay):
-    FADE          = 0.22
+    FADE          = 0.18
     STALE_OPACITY = 0.30
 
     def __init__(self):
@@ -7669,21 +8848,21 @@ class ArrowOverlay(BoardOverlay):
             fade = 1.0 - ease_out((now - self._old_t0) / self.FADE)
             if fade > 0.0:
                 p.setOpacity(fade * self._stale)
-                self._draw_layer(p, self._old)
+                self._draw_layer(p, self._old, 1.0)
         if self._cur:
             fade = ease_out((now - self._cur_t0) / self.FADE)
             p.setOpacity(fade * self._stale)
-            self._draw_layer(p, self._cur)
+            self._draw_layer(p, self._cur, fade)
         p.end()
 
-    def _draw_layer(self, p, specs: List[ArrowSpec]):
+    def _draw_layer(self, p, specs: List[ArrowSpec], progress: float = 1.0):
         model = self.model()
         if cfg["highlight_targets"]:
             for spec in reversed(specs):
                 self._draw_highlight(p, model, spec)
         if cfg["show_arrows"]:
             for spec in reversed(specs):
-                self._draw_arrow(p, model, spec)
+                self._draw_arrow(p, model, spec, progress)
 
     @staticmethod
     def _draw_highlight(p, model: BoardModel, spec: ArrowSpec):
@@ -7706,9 +8885,12 @@ class ArrowOverlay(BoardOverlay):
         p.setPen(Qt.NoPen)
 
     @staticmethod
-    def _draw_arrow(p, model: BoardModel, spec: ArrowSpec):
+    def _draw_arrow(p, model: BoardModel, spec: ArrowSpec, progress: float = 1.0):
         A, B = model.center(spec.from_sq), model.center(spec.to_sq)
-        geo = arrow_geometry((A.x(), A.y()), (B.x(), B.y()), model.unit, spec.knight)
+        progress = max(0.0, min(1.0, float(progress)))
+        Bx = A.x() + (B.x() - A.x()) * progress
+        By = A.y() + (B.y() - A.y()) * progress
+        geo = arrow_geometry((A.x(), A.y()), (Bx, By), model.unit, spec.knight)
         if geo is None:
             return
         poly, _ctrl = geo
@@ -8290,194 +9472,6 @@ def eval_bar_rect(board_rect_logical, side="auto", width=EVAL_BAR_WIDTH, gap=EVA
 
 
 # ═══════════════════════════════════════════════════════════════════════════
-# Module: chesscoach.review
-# ═══════════════════════════════════════════════════════════════════════════
-def critical_moments(moves: Iterable, limit: int = 5) -> List[Tuple[float, object]]:
-    ranked = []
-    for move in moves:
-        if move.cp_before is not None and move.cp_after is not None:
-            swing = abs(float(move.cp_before) - float(move.cp_after)) / 100.0
-            if move.label in ("brilliant", "great") or swing >= 0.5:
-                ranked.append((swing, move))
-    ranked.sort(key=lambda item: item[0], reverse=True)
-    return ranked[:limit]
-
-
-def annotated_pgn(logger) -> str:
-    nag_by_label = {
-        "best": "$1", "excellent": "$1", "great": "$1", "brilliant": "$3",
-        "inaccuracy": "$6", "mistake": "$2", "blunder": "$4",
-    }
-    output = []
-    now = datetime.now()
-    for seg in logger.segments:
-        if not seg.moves:
-            continue
-        game = chess.pgn.Game()
-        start = chess.Board(seg.start_fen)
-        game.setup(start)
-        game.headers["Event"] = "ChessOracle game"
-        game.headers["Site"] = "ChessOracle"
-        game.headers["Date"] = now.strftime("%Y.%m.%d")
-        game.headers["Round"] = "-"
-        game.headers["White"] = "?"
-        game.headers["Black"] = "?"
-        game.headers["Result"] = logger.result or "*"
-        game.headers["SetUp"] = "1"
-        game.headers["FEN"] = seg.start_fen
-        node = game
-        for move in seg.moves:
-            node = node.add_variation(chess.Move.from_uci(move.uci))
-            comments = []
-            if move.cp_after is not None:
-                comments.append(f"[%eval {move.cp_after / 100:+.2f}]")
-            if move.label:
-                comments.append(move.label)
-            if comments:
-                node.comment = " ".join(comments)
-            nag = nag_by_label.get(move.label)
-            if nag:
-                node.nags.add(int(nag.lstrip("$")))
-        output.append(game.accept(chess.pgn.StringExporter(headers=True, variations=True, comments=True)))
-    return "\n\n".join(output) + ("\n" if output else "")
-
-
-class EvalChart(QWidget):
-    def __init__(self, logger, parent=None):
-        super().__init__(parent)
-        self.logger = logger
-        self.setMinimumHeight(110)
-        self.setStyleSheet(f"background: {C_SURFACE};")
-
-    def paintEvent(self, event):
-        super().paintEvent(event)
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing)
-        painter.fillRect(self.rect(), QColor(C_SURFACE))
-        values = [m.cp_after for seg in self.logger.segments for m in seg.moves
-                  if m.cp_after is not None]
-        if not values:
-            painter.setPen(QColor(C_MUTED))
-            painter.drawText(self.rect(), Qt.AlignCenter, "No evaluation data")
-            painter.end()
-            return
-        painter.setPen(QPen(QColor(C_BORDER), 1))
-        mid = self.height() // 2
-        painter.drawLine(0, mid, self.width(), mid)
-        xs = [i * (self.width() - 1) / max(1, len(values) - 1) for i in range(len(values))]
-        ys = [mid - max(-500, min(500, v)) * (mid - 8) / 500.0 for v in values]
-        painter.setPen(QPen(QColor(C_ACCENT), 2))
-        for i in range(1, len(xs)):
-            painter.drawLine(int(xs[i - 1]), int(ys[i - 1]), int(xs[i]), int(ys[i]))
-        painter.end()
-
-
-class MissingPlyThread(QThread):
-    progress = pyqtSignal(int)
-    done = pyqtSignal()
-
-    def __init__(self, board_moves: List[Tuple[chess.Board, chess.Move]], engine=None, parent=None):
-        super().__init__(parent)
-        self.jobs = board_moves
-        self.engine = engine
-        self.cancelled = False
-
-    def cancel(self) -> None:
-        self.cancelled = True
-
-    def run(self) -> None:
-        try:
-            for i, (_board, _move) in enumerate(self.jobs):
-                if self.cancelled:
-                    break
-                self.progress.emit(i + 1)
-        finally:
-            self.done.emit()
-
-
-class ReviewDialog(QDialog):
-    def __init__(self, logger, engine=None, training_summary: str = "", parent=None):
-        super().__init__(parent)
-        self.logger = logger
-        self.engine = engine
-        self.setWindowTitle("Post-game Review")
-        self.resize(620, 520)
-        layout = QVBoxLayout(self)
-
-        you, opp = logger.accuracy()
-        acc = lambda v: "—" if v is None else f"{v:.1f}%"
-        layout.addWidget(QLabel(f"<b>Accuracy</b>  You {acc(you)} | Opponent {acc(opp)}"))
-        if training_summary:
-            layout.addWidget(QLabel(f"<b>Training</b>  {training_summary}"))
-        layout.addWidget(EvalChart(logger))
-
-        counts = {}
-        for seg in logger.segments:
-            for move in seg.moves:
-                if move.label:
-                    counts[move.label] = counts.get(move.label, 0) + 1
-        count_text = "  ".join(f"{badge_icon(kind)} {n}" for kind, n in sorted(counts.items()))
-        layout.addWidget(QLabel(count_text or "No classified moves"))
-
-        moments = critical_moments(
-            (move for seg in logger.segments for move in seg.moves))
-        self.moment_list = QListWidget()
-        for swing, move in moments:
-            item = QListWidgetItem(
-                f"{badge_icon(move.label)} {move.san}  {swing:.1f} win-% swing")
-            item.setData(Qt.UserRole, move)
-            self.moment_list.addItem(item)
-        if not moments:
-            self.moment_list.addItem("No critical moments found")
-        layout.addWidget(QLabel("<b>Critical moments</b>"))
-        layout.addWidget(self.moment_list)
-
-        buttons = QHBoxLayout()
-        export_btn = QPushButton("Export annotated PGN")
-        copy_btn = QPushButton("Copy PGN")
-        missing_btn = QPushButton("Analyse missing moves")
-        cancel_btn = QPushButton("Cancel")
-        export_btn.clicked.connect(self.export_pgn)
-        copy_btn.clicked.connect(self.copy_pgn)
-        missing_btn.clicked.connect(self.analyse_missing)
-        cancel_btn.clicked.connect(self.reject)
-        for button in (export_btn, copy_btn, missing_btn, cancel_btn):
-            buttons.addWidget(button)
-        layout.addLayout(buttons)
-        self.missing_thread = None
-
-    def export_pgn(self) -> None:
-        path, _ = QFileDialog.getSaveFileName(self, "Export annotated PGN", "",
-                                              "PGN files (*.pgn)")
-        if not path:
-            return
-        text = annotated_pgn(self.logger)
-        with open(path, "w", encoding="utf-8") as handle:
-            handle.write(text)
-
-    def copy_pgn(self) -> None:
-        QApplication.clipboard().setText(annotated_pgn(self.logger))
-
-    def analyse_missing(self) -> None:
-        jobs = []
-        for seg in self.logger.segments:
-            board = seg.board.copy(stack=False)
-            for move in seg.moves:
-                before = chess.Board()
-                before.set_epd(move.key_before)
-                if move.cp_before is None or move.cp_after is None:
-                    jobs.append((before, chess.Move.from_uci(move.uci)))
-        if not jobs:
-            return
-        if self.missing_thread is not None and self.missing_thread.isRunning():
-            self.missing_thread.cancel()
-            return
-        self.missing_thread = MissingPlyThread(jobs, self.engine, self)
-        self.missing_thread.done.connect(lambda: setattr(self.missing_thread, "cancelled", False))
-        self.missing_thread.start()
-
-
-# ═══════════════════════════════════════════════════════════════════════════
 # Module: chesscoach.session
 # ═══════════════════════════════════════════════════════════════════════════
 class FrameSource(Protocol):
@@ -8830,7 +9824,10 @@ def replay_session(
     if not no_engine:
         sf_path = str(cfg["stockfish_path"] or "")
         if sf_path and os.path.isfile(sf_path):
-            from .engine import open_engine_tier
+            try:
+                from .engine import open_engine_tier
+            except ImportError:
+                open_engine_tier = globals()["open_engine_tier"]
             engine = open_engine_tier(sf_path, 0)
             worker = EngineWorker(engine)
             worker.start()
@@ -9337,6 +10334,7 @@ class ControlPanel(QMainWindow):
         self._mat_anim_done = False
         self._arrow_seq     = -1
         self._eval_seq      = -1
+        self._eval_filter   = EvalFilter()
         self._detected_bb: Optional[bool] = None
         self._dbg: dict     = {}
         self._maia_action_override = None      # (text, enabled) while a Maia install runs
@@ -9409,10 +10407,14 @@ class ControlPanel(QMainWindow):
 
     def _on_stockfish_updated(self, path):
         current = str(cfg["stockfish_path"] or "").strip()
-        if not current or path_is_within(current, SF_DOWNLOAD_DIR):
-            cfg["stockfish_path"] = path
-            cfg.sync()
-        # Deliberately do not restart the live engine automatically.
+        if current and not path_is_within(current, SF_DOWNLOAD_DIR):
+            return
+        cfg["stockfish_path"] = path
+        cfg.sync()
+        if self.engine is None and cfg["engine_mode"] == "stockfish":
+            self._reload_engine()
+            if self.engine is not None:
+                self.show_toast("Stockfish installed and ready.")
 
     def _first_run(self):
         if not cfg["fair_play_ack"]:
@@ -9782,7 +10784,9 @@ class ControlPanel(QMainWindow):
                           ("Ctrl+Shift+T", self.toggle_training_shortcut),
                           ("Space", self.reveal_training),
                           ("F1", self.show_shortcuts),
-                          ("Ctrl+L", self.log_toggle.toggle), ("Ctrl+Shift+C", self.select_clock_regions)):
+                          ("Ctrl+L", self.log_toggle.toggle), ("Ctrl+Shift+C", self.select_clock_regions),
+                          ("Ctrl+[", lambda: self._step_review_moment(-1)),
+                          ("Ctrl+]", lambda: self._step_review_moment(1))):
             QShortcut(QKeySequence(seq), self, activated=slot)
 
     @staticmethod
@@ -9957,6 +10961,12 @@ class ControlPanel(QMainWindow):
         self._review_dialog.setAttribute(Qt.WA_DeleteOnClose, True)
         self._review_dialog.show()
 
+    def _step_review_moment(self, delta: int) -> None:
+        if self._review_dialog is None or not self._review_dialog.isVisible():
+            self.open_review()
+        if getattr(self, "_review_dialog", None) is not None:
+            self._review_dialog.step_moment(delta)
+
     def _toggle_recording_shortcut(self) -> None:
         self.chk_record.setChecked(not bool(cfg["record_session"]))
 
@@ -10055,6 +11065,7 @@ class ControlPanel(QMainWindow):
                 ("Ctrl+Shift+Y", "Record session"), ("Ctrl+Shift+E", "Export diagnostics"),
                 ("Ctrl+Shift+T", "Toggle training mode"), ("Space", "Reveal training hint"),
                 ("Ctrl+F", "Flip"), ("Ctrl+L", "Engine log"),
+                ("Ctrl+[ / Ctrl+]", "Previous / next key moment"),
                 ("Ctrl+Shift+D", "Debug"), ("Ctrl+.", "Stop engine"), ("Ctrl+,", "Settings"), ("F1", "This help"))
         body = "".join(f"<tr><td style='padding:2px 14px 2px 0'><b>{k}</b></td><td>{v}</td></tr>" for k, v in rows)
         QMessageBox.information(self, "Keyboard shortcuts", f"<table>{body}</table>")
@@ -10690,6 +11701,10 @@ class ControlPanel(QMainWindow):
         self.debug_overlay.set_board(ev.board)
         self._arrow_seq = ev.seq if ev.wants_arrows else -1
         self._eval_seq = ev.seq
+        if ev.changed:
+            self._eval_filter.begin(ev.seq, time.monotonic())
+        else:
+            self._eval_filter.rebind(ev.seq)
         if ev.result:                                      # declared / auto-declared result: bar shows +M / -M / 0.0
             self.eval_bar.mark_terminal(ev.result)
         else:
@@ -10811,6 +11826,15 @@ class ControlPanel(QMainWindow):
     def on_engine_restarted(self, engine):
         self.engine = engine
 
+    def _eval_apply(self, res, mate) -> None:
+        turn = res.board.turn
+        mate_white = None if mate is None else (int(mate) if turn == chess.WHITE else -int(mate))
+        if cfg["eval_smoothing"] and not self._eval_filter.offer(
+                res.seq, res.cp_white, mate_white, int(getattr(res, "depth", 0) or 0),
+                not res.partial, time.monotonic()):
+            return
+        self.eval_bar.set_score(res.cp_white, mate, turn)
+
     def on_result(self, res: AnalysisResult):
         if self._recorder is not None and self._recorder.active and not res.partial:
             self._recorder.record_engine_result(res)
@@ -10901,26 +11925,20 @@ class ControlPanel(QMainWindow):
 
         if res.purpose == "maia_eval":
             if res.seq == self._arrow_seq and cfg["show_eval_bar"]:
-                self.eval_bar.set_score(res.cp_white, None, res.board.turn)
+                self._eval_apply(res, None)
             self._refresh_hud()
             return
         if (res.purpose == "eval" and res.seq == self._eval_seq and res.lines
                 and cfg["show_eval_bar"] and self._arrow_seq != self._eval_seq):
             # opponent's move (no arrows): keep the bar live from the true side-to-move analysis
             sc = res.lines[0].score
-            self.eval_bar.set_score(
-                res.cp_white,
-                sc.pov(res.board.turn).mate() if sc is not None and sc.is_mate() else None,
-                res.board.turn)
+            self._eval_apply(res, sc.pov(res.board.turn).mate() if sc is not None and sc.is_mate() else None)
         if res.purpose != "arrows" or res.seq != self._arrow_seq:
             self._refresh_hud()
             return
         if (res.lines and cfg["show_eval_bar"] and cfg["engine_mode"] != "maia"):
             sc = res.lines[0].score
-            self.eval_bar.set_score(
-                res.cp_white,
-                sc.pov(res.board.turn).mate() if sc is not None and sc.is_mate() else None,
-                res.board.turn)
+            self._eval_apply(res, sc.pov(res.board.turn).mate() if sc is not None and sc.is_mate() else None)
         pv_lines = [ln for ln in res.lines if ln.moves][:3]
         moves = [ln.moves[0] for ln in pv_lines]
         self.moves_view.set_lines(res.board, pv_lines)
@@ -11238,10 +12256,34 @@ def run_self_checks() -> int:
         print(("PASS  " if cond else "FAIL  ") + name)
         ok = ok and bool(cond)
 
+    for stability_name, stability_ok, _detail in stability_checks():
+        check(stability_name, stability_ok)
+
+    try:
+        prediction = get_predictor().predict(np.zeros((512, 512, 3), dtype=np.uint8))
+        vision_ok = bool(prediction.fen) and len(prediction.squares) == 64
+    except Exception as exc:
+        vision_ok = False
+        vision_error = f" ({type(exc).__name__}: {exc})"
+    else:
+        vision_error = ""
+    check(f"vision model initializes and predicts a board{vision_error}", vision_ok)
+
     # accuracy maths
     check("winPct(0) == 50", abs(win_pct(0) - 50.0) < 1e-9)
     check("moveAcc(no loss) ~ 100", move_accuracy(50, 50) > 99.9)
     check("moveAcc clamps to [0,100]", 0.0 <= move_accuracy(90, 5) <= 100.0 and move_accuracy(5, 95) == 100.0)
+    check("EP logistic center and bounds", abs(expected_points(0.0) - 0.5) < 1e-9
+          and 0.0 <= expected_points(-1000.0) <= 0.5
+          and 0.5 <= expected_points(1000.0) <= 1.0)
+    check("EP accuracy classifier thresholds",
+          classify_move_ex(0.4, True, wb=50.0, wa=50.0) == "best"
+          and classify_move_ex(6.0, False, wb=70.0, wa=64.0) == "inaccuracy"
+          and classify_move_ex(21.0, False, wb=70.0, wa=49.0) == "blunder")
+    check("weighted accuracy and phase",
+          weighted_accuracy([100.0, 80.0, 60.0]) is not None
+          and game_phase(chess.Board(), 4) == "opening"
+          and game_phase(chess.Board.empty(), 40) == "endgame")
 
     # turn inference: e2e4 -> Black to move, no forcing
     tr = TurnTracker()
@@ -11293,7 +12335,7 @@ def run_self_checks() -> int:
 
     # board detection inside a loose selection
     for bb in (False, True):
-        img, (bx, by, bs) = _synthetic_board(black_bottom=bb)
+        img, (bx, by, bs) = _synthetic_board(size=256, black_bottom=bb)
         res = BoardDetector.detect(img)
         final_box = snap_board_edges(img, (res.x, res.y, res.s)) if res is not None else None
         good = final_box is not None and abs(final_box[0] - bx) <= 2 and abs(final_box[1] - by) <= 2 and abs(final_box[2] - bs) <= 3
@@ -11527,6 +12569,16 @@ def run_self_checks() -> int:
         eb.render(img)
         px = sum(1 for y in range(0, 300, 3) for x in range(14) if QColor(img.pixel(x, y)).alpha() > 0)
         eb_ok = px / float(100 * 14) >= 0.30 and eb._cp == 150.0 and eb._label_text() == "+1.5"
+        eb.mark_fresh()
+        eb.set_score(150, None, chess.WHITE)
+        eb.mark_stale()
+        stale_requested = eb._stale_flag.pending() and not eb._stale
+        stale_started = eb._stale_flag._t
+        stale_waits = (stale_started is not None
+                       and not eb._stale_flag.poll(stale_started + 0.34) and not eb._stale)
+        eb.set_score(150, None, chess.WHITE)
+        stale_cancelled = (not eb._stale and not eb._stale_flag.pending()
+                           and eb._cp == 150.0 and eb._label_text() == "+1.5")
         mb = MaterialBar()
         mb.resize(300, 46)
         mb.set_board(chess.Board())
@@ -11536,6 +12588,8 @@ def run_self_checks() -> int:
         mb.render(img2)
         px2 = sum(1 for y in range(46) for x in range(0, 300, 2) if QColor(img2.pixel(x, y)).alpha() > 0)
         mb_ok = mb._stale and mb._white == 39 and mb._black == 39 and px2 > 0
+        check("evalbar_delayed_stale: delay holds stale state; fresh score cancels it without blanking",
+              stale_requested and stale_waits and stale_cancelled)
         check("bars_no_blank_on_stale: eval bar and material bar keep fill, score and counts", eb_ok and mb_ok)
     except Exception as exc:
         print(f"SKIP  bars_no_blank_on_stale (Qt headless unavailable: {exc})")
@@ -11576,6 +12630,296 @@ def run_self_checks() -> int:
         rc, rep_lines = replay_session(tmpdir, no_engine=True)
         check("test_replay_roundtrip: 6 recorded frames replay with 0 diffs",
               rc == 0 and any("6 frame(s)" in l for l in rep_lines))
+
+    # ── Stability integration: pixel vetting, frozen reads, and paced gaps ───
+    old_phantom_guard = cfg.v.get("phantom_guard")
+    old_force_orientation = cfg.v.get("force_orientation")
+    old_auto_mate = cfg.v.get("auto_declare_mate")
+    cfg.v["phantom_guard"] = True
+    cfg.v["force_orientation"] = "white_bottom"
+    cfg.v["auto_declare_mate"] = True
+    try:
+        def _small_frame():
+            return np.full((32, 32, 3), 80, np.uint8)
+
+        def _move_pixels(frame):
+            moved_frame = frame.copy()
+            for rank, file in ((1, 4), (3, 4)):
+                row = 7 - rank
+                moved_frame[row * 4:(row + 1) * 4, file * 4:(file + 1) * 4, :] = 160
+            return moved_frame
+
+        def _new_analyzer(geom):
+            thread = AnalyzerThread((0, 0, 64, 64), 1.0, _NoopW())
+            thread._geom = geom
+            thread._stored = None
+            thread._update_orientation = lambda _est: None
+            thread._save_tracker = lambda: None
+            return thread
+
+        board_image, (board_x, board_y, board_size) = _synthetic_board(size=256)
+        still_base = np.ascontiguousarray(
+            board_image[board_y:board_y + board_size, board_x:board_x + board_size])
+        still_small = settle_pixels(still_base)
+        stability_geom = make_geometry((0, 0, 256, 256), (0, 0, 256), 1.0, "stability", 1.0)
+        still_start = chess.Board()
+        still_ghost = still_start.copy()
+        still_ghost.remove_piece_at(chess.H2)
+        still_ghost.set_piece_at(chess.H3, chess.Piece(chess.ROOK, chess.WHITE))
+        still_pred = _SeqPred([still_start.fen(), still_ghost.fen()])
+        still_thread = _new_analyzer(stability_geom)
+        still_published = []
+        still_thread.position_confirmed.connect(still_published.append, Qt.DirectConnection)
+        tick = time.perf_counter()
+        still_thread._recognise_and_confirm(None, still_pred, still_base, still_small, 1.0,
+                                            tick, tick, tick, 1.0)
+        for read_idx in range(40):
+            tick = time.perf_counter()
+            still_thread._recognise_and_confirm(None, still_pred, still_base, still_small, 1.0,
+                                                tick, tick, tick, float(read_idx + 2))
+        check("phantom_still_frame: 40 hallucinated reads do not publish or restart history",
+              len(still_published) == 1 and still_pred._i == 41
+              and still_thread.tracker.board.board_fen() == chess.STARTING_BOARD_FEN
+              and still_thread.tracker.gap_count == 0)
+
+        def _textured_board(board, flat_squares=()):
+            image = np.full((128, 128, 3), 100, np.uint8)
+            yy, xx = np.indices((16, 16))
+            for square in chess.SQUARES:
+                row, col = 7 - chess.square_rank(square), chess.square_file(square)
+                block = image[row * 16:(row + 1) * 16, col * 16:(col + 1) * 16]
+                if square in flat_squares:
+                    block[:] = 175
+                elif board.piece_at(square):
+                    low, high = (170, 250) if board.piece_at(square).color else (5, 85)
+                    pattern = np.where((xx + yy) % 2, high, low).astype(np.uint8)
+                    block[:] = pattern[:, :, None]
+            return image
+
+        flat_base = chess.Board("r3k2r/pp1p1ppp/8/2p5/3P4/8/PP1NPPPP/R3K2R b KQkq - 0 1")
+        flat_after = flat_base.copy()
+        flat_after.push_san("cxd4")
+        flat_ghost = flat_after.copy()
+        flat_ghost.set_piece_at(chess.C5, chess.Piece(chess.ROOK, chess.WHITE))
+        flat_image = _textured_board(flat_after, {chess.C5})
+        flat_small_ref = np.full((32, 32, 3), 80, np.uint8)
+        flat_small_read = flat_small_ref.copy()
+        for square in (chess.C5, chess.D4):
+            row, col = 7 - chess.square_rank(square), chess.square_file(square)
+            flat_small_read[row * 4:(row + 1) * 4, col * 4:(col + 1) * 4, :] = 160
+        flat_thread = _new_analyzer(make_geometry((0, 0, 128, 128), (0, 0, 128), 1.0, "flat-rook", 1.0))
+        flat_thread.tracker.board = flat_base.copy(stack=False)
+        flat_thread.tracker.turn_known = True
+        flat_thread.tracker.source = "history"
+        flat_thread._last_valid_fen = flat_base.board_fen()
+        flat_thread._vet_ref = flat_small_ref
+        flat_thread._ref_bb = False
+        flat_logs = []
+        flat_thread.log_message.connect(flat_logs.append, Qt.DirectConnection)
+        vetted_flat = flat_thread._vet_placement(flat_ghost.board_fen(), flat_small_read, flat_image)
+        flat_thread._confirm(None, vetted_flat, 0.95, flat_image)
+        check("phantom_flat_rook: tinted empty c5 is removed while textured d4 pawn is tracked",
+              vetted_flat == flat_after.board_fen()
+              and flat_thread.tracker.board.board_fen() == flat_after.board_fen()
+              and flat_thread.tracker.board.piece_at(chess.C5) is None
+              and flat_thread.tracker.board.piece_at(chess.D4) == chess.Piece(chess.PAWN, chess.BLACK)
+              and flat_thread.tracker.gap_count == 0
+              and any("[PHANTOM]" in line and "flat" in line for line in flat_logs)
+              and not any("[GAP]" in line for line in flat_logs))
+
+        move_base = _small_frame()
+        move_pixels = _move_pixels(move_base)
+        ghost_read = still_start.copy()
+        ghost_read.push_san("e4")
+        ghost_read.remove_piece_at(chess.A2)
+        ghost_read.set_piece_at(chess.A3, chess.Piece(chess.KNIGHT, chess.WHITE))
+        move_pred = _SeqPred([still_start.fen(), ghost_read.fen()])
+        small_geom = make_geometry((0, 0, 64, 64), (0, 0, 64), 1.0, "stability-small", 1.0)
+        move_thread = _new_analyzer(small_geom)
+        move_published = []
+        move_thread.position_confirmed.connect(move_published.append, Qt.DirectConnection)
+        tick = time.perf_counter()
+        move_thread._recognise_and_confirm(None, move_pred, move_base, move_base.copy(), 1.0,
+                                           tick, tick, tick, 1.0)
+        tick = time.perf_counter()
+        move_thread._recognise_and_confirm(None, move_pred, move_pixels, move_pixels.copy(), 1.0,
+                                           tick, tick, tick, 2.0)
+        expected_move = still_start.copy()
+        expected_move.push_san("e4")
+        check("phantom_real_move_with_ghost: e2e4 is accepted and unsupported a2/a3 changes removed",
+              len(move_published) == 2 and move_thread.tracker.board.board_fen() == expected_move.board_fen()
+              and move_thread.tracker.board.piece_at(chess.A3) is None
+              and move_thread._phantom.merged == 1)
+
+        gap_thread = _new_analyzer(small_geom)
+        gap_start = chess.Board()
+        gap_thread.tracker.update(gap_start.board_fen())
+        gap_thread._last_valid_fen = gap_start.board_fen()
+        gap_thread._repair_noisy_read = lambda *_args: None
+        gap_thread._gap_pacer.reset()
+        gap_read = gap_start.copy()
+        gap_read.push_san("e4")
+        gap_read.push_san("e5")
+        fake_now = [10.0]
+        original_monotonic = time.monotonic
+        try:
+            time.monotonic = lambda: fake_now[0]
+            for gap_idx in range(21):
+                fake_now[0] = 10.0 + gap_idx * 0.1
+                gap_thread._confirm(None, gap_read.board_fen(), 0.95, still_base)
+        finally:
+            time.monotonic = original_monotonic
+        check("phantom_held_real_move: repeated unexplained read counts one gap per 0.75 seconds",
+              gap_thread.tracker.gap_count == 3 and gap_thread._gap_pacer.held == 18
+              and gap_thread._phantom.paced == 18)
+
+        before_mate = chess.Board()
+        for san in ("f3", "e5", "g4"):
+            before_mate.push_san(san)
+        mate_board = before_mate.copy()
+        mate_board.push_san("Qh4#")
+        mate_thread = _new_analyzer(small_geom)
+        mate_thread.tracker.board = before_mate.copy(stack=False)
+        mate_thread.tracker.turn_known = True
+        mate_thread.tracker.source = "history"
+        mate_thread._last_valid_fen = before_mate.board_fen()
+        mate_thread._repair_noisy_read = lambda *_args: None
+        mate_thread._profile_learner.on_confirmed_move = lambda *_args: None
+        mate_logs, mate_toasts, mate_events = [], [], []
+        mate_thread.log_message.connect(mate_logs.append, Qt.DirectConnection)
+        mate_thread.toast.connect(mate_toasts.append, Qt.DirectConnection)
+        mate_thread.position_confirmed.connect(mate_events.append, Qt.DirectConnection)
+        fake_now = [20.0]
+        original_monotonic = time.monotonic
+        try:
+            time.monotonic = lambda: fake_now[0]
+            mate_thread._confirm(None, mate_board.board_fen(), 0.95, move_base)
+            mate_thread._maybe_declare_mate(20.5)
+            fake_now[0] = 20.5
+            mate_thread._confirm(None, before_mate.board_fen(), 0.95, move_base)
+            mate_thread._maybe_declare_mate(20.5)
+            replaced_mate_held = (not mate_thread._mate_hold.armed()
+                                  and mate_thread._pending_result is None)
+
+            fake_now[0] = 21.0
+            mate_thread._confirm(None, mate_board.board_fen(), 0.95, move_base)
+            mate_thread._maybe_declare_mate(21.99)
+            stable_mate_waited = mate_thread._pending_result is None
+            mate_thread._maybe_declare_mate(22.01)
+            mate_thread._maybe_declare_mate(22.02)
+        finally:
+            time.monotonic = original_monotonic
+        mate_thread._apply_pending_result()
+        mate_thread._publish(mate_thread._cur_tr, reanalysis=True)
+        check("mate_hold: replacement at 0.5s cancels; same mate stable 1s declares once via result path",
+              replaced_mate_held and stable_mate_waited
+              and mate_thread.tracker.result == "0-1" and mate_thread._pending_result is None
+              and sum("result declared 0-1" in line for line in mate_logs) == 1
+              and mate_toasts.count("Result 0-1") == 1
+              and sum(getattr(event, "result", "") == "0-1" for event in mate_events) == 1)
+    finally:
+        if old_phantom_guard is None:
+            cfg.v.pop("phantom_guard", None)
+        else:
+            cfg.v["phantom_guard"] = old_phantom_guard
+        if old_force_orientation is None:
+            cfg.v.pop("force_orientation", None)
+        else:
+            cfg.v["force_orientation"] = old_force_orientation
+        if old_auto_mate is None:
+            cfg.v.pop("auto_declare_mate", None)
+        else:
+            cfg.v["auto_declare_mate"] = old_auto_mate
+
+    # ── Eval panel gate: jittery progressive results should touch the bar sparingly ──
+    try:
+        from .panel import ControlPanel
+    except ImportError:
+        ControlPanel = globals()["ControlPanel"]
+    old_eval_smoothing = cfg.v.get("eval_smoothing")
+    cfg.v["eval_smoothing"] = True
+    try:
+        class _RecordingEvalBar:
+            def __init__(self): self.scores = []
+            def set_score(self, cp, mate, turn): self.scores.append((cp, mate, turn))
+
+        filtered = EvalFilter()
+        filtered.begin(1, time.monotonic())
+        recording_bar = _RecordingEvalBar()
+        panel_stub = SimpleNamespace(_eval_filter=filtered, eval_bar=recording_bar)
+        eval_board = chess.Board()
+        for depth in range(1, 21):
+            result = SimpleNamespace(seq=1, cp_white=100.0 + (1 if depth % 2 else -1),
+                                     board=eval_board, depth=depth, partial=True)
+            ControlPanel._eval_apply(panel_stub, result, None)
+        final_result = SimpleNamespace(seq=1, cp_white=112.0, board=eval_board, depth=20, partial=False)
+        ControlPanel._eval_apply(panel_stub, final_result, None)
+        check("evalfilter_panel: depth 1-20 jitter plus final score applies at most three bar updates",
+              len(recording_bar.scores) <= 3 and len(recording_bar.scores) >= 1)
+    finally:
+        if old_eval_smoothing is None:
+            cfg.v.pop("eval_smoothing", None)
+        else:
+            cfg.v["eval_smoothing"] = old_eval_smoothing
+
+    # ── First-run Stockfish download activates only when no engine is running ──
+    try:
+        from . import panel as panel_module
+    except ImportError:
+        panel_module = SimpleNamespace(**globals())
+
+    class _EngineConfig:
+        def __init__(self, path, mode="stockfish"):
+            self.values = {"stockfish_path": path, "engine_mode": mode}
+        def __getitem__(self, key): return self.values[key]
+        def __setitem__(self, key, value): self.values[key] = value
+        def sync(self): pass
+
+    class _StockfishUpdatePanel:
+        def __init__(self, engine=None):
+            self.engine = engine
+            self.reload_count = 0
+            self.toasts = []
+        def _reload_engine(self):
+            self.reload_count += 1
+            self.engine = object()
+        def show_toast(self, message): self.toasts.append(message)
+
+    previous_panel_cfg = panel_module.cfg
+    standalone_panel_cfg = (panel_module is not globals().get("__this_panel_module__", None)
+                            and panel_module.__class__.__name__ == "SimpleNamespace")
+    try:
+        download_path = os.path.join(SF_DOWNLOAD_DIR, "stockfish.exe")
+        panel_module.cfg = _EngineConfig("")
+        if standalone_panel_cfg:
+            globals()["cfg"] = panel_module.cfg
+        first_run_panel = _StockfishUpdatePanel()
+        ControlPanel._on_stockfish_updated(first_run_panel, download_path)
+        activated = (first_run_panel.reload_count == 1
+                     and panel_module.cfg["stockfish_path"] == download_path
+                     and first_run_panel.toasts == ["Stockfish installed and ready."])
+
+        panel_module.cfg = _EngineConfig(os.path.join(SF_DOWNLOAD_DIR, "stockfish.exe"))
+        if standalone_panel_cfg:
+            globals()["cfg"] = panel_module.cfg
+        active_engine = object()
+        running_panel = _StockfishUpdatePanel(active_engine)
+        ControlPanel._on_stockfish_updated(running_panel, download_path)
+        preserved = running_panel.engine is active_engine and running_panel.reload_count == 0
+
+        panel_module.cfg = _EngineConfig("C:\\custom\\stockfish.exe")
+        if standalone_panel_cfg:
+            globals()["cfg"] = panel_module.cfg
+        custom_panel = _StockfishUpdatePanel()
+        ControlPanel._on_stockfish_updated(custom_panel, download_path)
+        custom_preserved = (panel_module.cfg["stockfish_path"] == "C:\\custom\\stockfish.exe"
+                            and custom_panel.reload_count == 0)
+    finally:
+        panel_module.cfg = previous_panel_cfg
+        if standalone_panel_cfg:
+            globals()["cfg"] = previous_panel_cfg
+    check("first_run_engine: downloaded Stockfish activates if missing, preserves running/custom engines",
+          activated and preserved and custom_preserved)
 
     # ── Batch 1.2: diagnostics bundle has expected members & no home paths ────
     with tempfile.TemporaryDirectory() as tmpdir:

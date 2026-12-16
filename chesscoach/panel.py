@@ -575,7 +575,9 @@ class ControlPanel(QMainWindow):
                           ("Ctrl+Shift+T", self.toggle_training_shortcut),
                           ("Space", self.reveal_training),
                           ("F1", self.show_shortcuts),
-                          ("Ctrl+L", self.log_toggle.toggle), ("Ctrl+Shift+C", self.select_clock_regions)):
+                          ("Ctrl+L", self.log_toggle.toggle), ("Ctrl+Shift+C", self.select_clock_regions),
+                          ("Ctrl+[", lambda: self._step_review_moment(-1)),
+                          ("Ctrl+]", lambda: self._step_review_moment(1))):
             QShortcut(QKeySequence(seq), self, activated=slot)
 
     @staticmethod
@@ -750,6 +752,12 @@ class ControlPanel(QMainWindow):
         self._review_dialog.setAttribute(Qt.WA_DeleteOnClose, True)
         self._review_dialog.show()
 
+    def _step_review_moment(self, delta: int) -> None:
+        if self._review_dialog is None or not self._review_dialog.isVisible():
+            self.open_review()
+        if getattr(self, "_review_dialog", None) is not None:
+            self._review_dialog.step_moment(delta)
+
     def _toggle_recording_shortcut(self) -> None:
         self.chk_record.setChecked(not bool(cfg["record_session"]))
 
@@ -848,6 +856,7 @@ class ControlPanel(QMainWindow):
                 ("Ctrl+Shift+Y", "Record session"), ("Ctrl+Shift+E", "Export diagnostics"),
                 ("Ctrl+Shift+T", "Toggle training mode"), ("Space", "Reveal training hint"),
                 ("Ctrl+F", "Flip"), ("Ctrl+L", "Engine log"),
+                ("Ctrl+[ / Ctrl+]", "Previous / next key moment"),
                 ("Ctrl+Shift+D", "Debug"), ("Ctrl+.", "Stop engine"), ("Ctrl+,", "Settings"), ("F1", "This help"))
         body = "".join(f"<tr><td style='padding:2px 14px 2px 0'><b>{k}</b></td><td>{v}</td></tr>" for k, v in rows)
         QMessageBox.information(self, "Keyboard shortcuts", f"<table>{body}</table>")

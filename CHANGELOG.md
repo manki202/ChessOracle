@@ -1,3 +1,12 @@
+CHANGELOG 2.7.9
+  * WINDOWS PACKAGING: pin chessvision 0.13.1 and collect its Python modules and ONNX board model so the
+    installed app can initialize board recognition. Include GPL license and third-party notices.
+  * SELFTEST: initialize the predictor and run one synthetic inference to catch missing model/package data.
+  * GAME REVIEW: EP-based win probability, move classifications, weighted accuracy by player and game phase,
+    tactical motifs, key-moment navigation, and a smooth interactive evaluation timeline.
+  * ANIMATION: shared 60 fps easing/spring primitives, 280 ms badge pop, 180 ms self-drawing arrows,
+    tabular eval numbers, and key-moment shortcuts with Ctrl+[ and Ctrl+].
+  * NOT DONE: live-board/engine verification and testing the installer across clean Windows machines.
 CHANGELOG 2.7.8
   * WINDOWS RELEASE: added a per-user installer with a required fair-play acknowledgment. The app searches
     for Stockfish and downloads the official Windows build when no engine is configured; a fresh download

@@ -51,6 +51,8 @@ def main() -> int:
                 if not _is_internal_import(node):
                     stmt_text = "\n".join(lines[node.lineno - 1 : node.end_lineno])
                     norm = ast.unparse(node)
+                    if isinstance(node, ast.ImportFrom) and node.module == "__future__":
+                        continue
                     if norm not in seen_ext:
                         seen_ext.add(norm)
                         ext_imports.append(stmt_text)

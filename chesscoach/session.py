@@ -381,7 +381,10 @@ def replay_session(
     if not no_engine:
         sf_path = str(cfg["stockfish_path"] or "")
         if sf_path and os.path.isfile(sf_path):
-            from .engine import open_engine_tier
+            try:
+                from .engine import open_engine_tier
+            except ImportError:
+                open_engine_tier = globals()["open_engine_tier"]
             engine = open_engine_tier(sf_path, 0)
             worker = EngineWorker(engine)
             worker.start()

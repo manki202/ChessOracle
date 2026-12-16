@@ -1,0 +1,13 @@
+ChessOracle is licensed under the GNU General Public License, version 3 only.
+See LICENSE for the complete license text.
+
+Third-party component:
+
+chessvision 0.13.1
+Copyright (c) Harshit Pawar
+License: GNU General Public License, version 3 only (GPL-3.0-only)
+Source: https://github.com/harshitpawar64/chessvision/tree/v0.13.1
+Package: https://pypi.org/project/chessvision/0.13.1/
+
+ChessOracle uses chessvision for board and piece recognition. The Windows build
+includes the chessvision Python package and its ONNX classifier model.

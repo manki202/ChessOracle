@@ -9,7 +9,7 @@ from typing import Tuple
 APP_NAME        = "ChessOracle"
 
 
-APP_VERSION = "2.7.8"
+APP_VERSION = "2.7.9"
 
 
 ORG_NAME        = "ChessOracle"
@@ -262,9 +262,10 @@ ARROW_ALPHA = 200
 MOVE_TEXT = ["#FF6B6B", "#FFD700", "#4ADE80"]
 
 
-CLASS_COLORS = {"brilliant": "#26C2A3", "great": "#5C9CE6", "best": "#4ADE80", "excellent": "#8FD14F",
-                "good": "#86EFAC", "book": "#C9A26B", "inaccuracy": "#FACC15",
-                "mistake": "#FB923C", "blunder": "#F87171"}
+CLASS_COLORS = {"forced": "#A78BFA", "brilliant": "#26C2A3", "great": "#5C9CE6", "best": "#4ADE80",
+                "excellent": "#8FD14F", "good": "#86EFAC", "book": "#C9A26B",
+                "inaccuracy": "#FACC15", "miss": "#F472B6", "mistake": "#FB923C",
+                "blunder": "#F87171"}
 
 
 ARROW_SHAFT_FRAC  = 0.18

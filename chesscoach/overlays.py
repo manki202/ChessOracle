@@ -498,7 +498,7 @@ class HoverBlurOverlay(BoardOverlay):
 
 
 class ArrowOverlay(BoardOverlay):
-    FADE          = 0.22
+    FADE          = 0.18
     STALE_OPACITY = 0.30
 
     def __init__(self):
@@ -580,21 +580,21 @@ class ArrowOverlay(BoardOverlay):
             fade = 1.0 - ease_out((now - self._old_t0) / self.FADE)
             if fade > 0.0:
                 p.setOpacity(fade * self._stale)
-                self._draw_layer(p, self._old)
+                self._draw_layer(p, self._old, 1.0)
         if self._cur:
             fade = ease_out((now - self._cur_t0) / self.FADE)
             p.setOpacity(fade * self._stale)
-            self._draw_layer(p, self._cur)
+            self._draw_layer(p, self._cur, fade)
         p.end()
 
-    def _draw_layer(self, p, specs: List[ArrowSpec]):
+    def _draw_layer(self, p, specs: List[ArrowSpec], progress: float = 1.0):
         model = self.model()
         if cfg["highlight_targets"]:
             for spec in reversed(specs):
                 self._draw_highlight(p, model, spec)
         if cfg["show_arrows"]:
             for spec in reversed(specs):
-                self._draw_arrow(p, model, spec)
+                self._draw_arrow(p, model, spec, progress)
 
     @staticmethod
     def _draw_highlight(p, model: BoardModel, spec: ArrowSpec):
@@ -617,9 +617,12 @@ class ArrowOverlay(BoardOverlay):
         p.setPen(Qt.NoPen)
 
     @staticmethod
-    def _draw_arrow(p, model: BoardModel, spec: ArrowSpec):
+    def _draw_arrow(p, model: BoardModel, spec: ArrowSpec, progress: float = 1.0):
         A, B = model.center(spec.from_sq), model.center(spec.to_sq)
-        geo = arrow_geometry((A.x(), A.y()), (B.x(), B.y()), model.unit, spec.knight)
+        progress = max(0.0, min(1.0, float(progress)))
+        Bx = A.x() + (B.x() - A.x()) * progress
+        By = A.y() + (B.y() - A.y()) * progress
+        geo = arrow_geometry((A.x(), A.y()), (Bx, By), model.unit, spec.knight)
         if geo is None:
             return
         poly, _ctrl = geo
