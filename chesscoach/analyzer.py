@@ -21,6 +21,7 @@ from .constants import (
     SETTLE_SECONDS, SETTLE_NAP, SETTLE_MAX_WAIT, SNAPSHOT_FRESHNESS, FAIL_BACKOFF,
     REDETECT_MIN_GAP, SHOT_POLL, SHOT_SETTLE, SHOT_QUEUE_MAX, SHOT_LAG, SHOT_BACKOFF_STEP,
     SHOT_BACKOFF_MAX, SHOT_BACKOFF_SECS, SHOT_STATS_PERIOD, REPAIR_MAX_DIFF, REPAIR_MIN_MARGIN,
+    SETTLE_PIXEL_THR,
     MAIA_EVAL_DEPTH, GAP_RESET_LIMIT, DEBUG_KEEP, GAMES_DIR, DEBUG_DIR
 )
 from .config import DEFAULTS, cfg, file_log
@@ -32,12 +33,16 @@ from .chesslogic import (
 from .vision import (
     predictor_loaded, get_predictor, BoardGeometry, make_geometry, snap_board_edges, shot_to_bgr,
     bgr_to_pil, settle_pixels, squares_moved, BoardDetector, parse_bbox_candidates,
-    estimate_orientation, CursorProbe, GateVerdict, MoveGate
+    estimate_orientation, CursorProbe, GateVerdict, MoveGate, square_texture
 )
 from .engine import (
     Backoff, Job, AnalysisResult, terminal_cp_white, EngineWorker
 )
 from .profiles import ProfileLearner
+from .stability import (
+    changed_squares, vet_read, occupancy_scores, calibrate_occupancy, veto_flat, GapPacer, MateHold,
+    PhantomLog
+)
 
 
 
@@ -448,6 +453,14 @@ class AnalyzerThread(QThread):
         self._last_unsettled_log = 0.0
         self._qc_bad = False                           # quick_check failing -> persistent red
         self._read_small: Optional[np.ndarray] = None  # 32x32 of the last ACCEPTED frame
+        self._vet_ref = None            # 32x32 settle frame of the frame the CURRENT baseline was accepted on
+        self._ref_bb = None             # board orientation at that moment
+        self._vet_off = False           # Ctrl+R: skip the pixel check for this read
+        self._accept_n = 0              # incremented whenever _confirm accepts a (non-held) position
+        self._gap_pacer = GapPacer(0.75)
+        self._phantom = PhantomLog(10.0)
+        self._mate_hold = MateHold(1.0)
+        self._explain_memo = {}
         self._snapshot_bgr: Optional[np.ndarray] = None
         self._snapshot_fen: Optional[str] = None
         self._snapshot_conf: float = 0.0
@@ -579,6 +592,10 @@ class AnalyzerThread(QThread):
             tk.result, tk.result_fen = "", ""
             tr = TrackResult(nb.copy(stack=False), None, None, False, True, True, "manual")
         self._last_valid_fen, self._cur_tr, self._gap_seen = placement, tr, None
+        self._vet_ref = None
+        self._ref_bb = None
+        self._mate_hold.clear()
+        self._explain_memo.clear()
         self._manual_fen = None
         self._save_tracker()
         self.log_message.emit(f"[{time.strftime('%H:%M:%S')}] [OVERRIDE] position set from FEN ({tr.source}).")
@@ -596,6 +613,11 @@ class AnalyzerThread(QThread):
             self._cur_tr = None
             self._last_valid_fen = None
             self._read_small = None
+            self._vet_ref = None
+            self._ref_bb = None
+            self._gap_pacer.reset()
+            self._mate_hold.clear()
+            self._explain_memo.clear()
             self._manual_fen = None
             self._gap_seen = None
             self._gate.reset()
@@ -650,6 +672,9 @@ class AnalyzerThread(QThread):
             self.log_message.emit(f"[{time.strftime('%H:%M:%S')}] {log_text}")
             self.clear_requested.emit(ui_text)
             self._last_valid_fen = None
+            self._vet_ref = None
+            self._ref_bb = None
+            self._mate_hold.clear()
 
     def _note_good(self):
         self._bad_since = None
@@ -735,6 +760,8 @@ class AnalyzerThread(QThread):
 
         if res is None:
             self._geom = None
+            self._vet_ref = None
+            self._ref_bb = None
             self._snapshot_bgr = None
             self._snapshot_fen = None
             self._snapshot_placement = None
@@ -765,6 +792,8 @@ class AnalyzerThread(QThread):
         self._snapshot_fen = None
         self._snapshot_placement = None
         self._snapshot_geom_ts = None
+        self._vet_ref = None
+        self._ref_bb = None
         self._geom = geom
         self._base_score = None
         self._geom_fail = 0
@@ -987,6 +1016,7 @@ class AnalyzerThread(QThread):
         user_force = self._force_read                # Ctrl+R: one read right now, no settle / gate / cache
         if user_force:
             self._force_read = False
+            self._vet_off = True
             force = True
             self._moving_since = self._settle_since = None
             self._settle_pending = False
@@ -1024,6 +1054,7 @@ class AnalyzerThread(QThread):
                 self._settle_pending = False
                 self._settle_since = None
             elif self._candidate is None and self.tracker.gap_count == 0:
+                self._maybe_declare_mate(now)
                 return POLL_WATCH                    # nothing changed, nothing pending
             # else: a debounce run / held gap is still being confirmed -> keep reading the
             # (unchanged) board, otherwise cfg["debounce"] > 1 could never be reached.
@@ -1037,6 +1068,7 @@ class AnalyzerThread(QThread):
                 self._last_perf_skip = now
                 self._dlog("[PERF] recognition skipped (identical frame)")
             gate_state("idle")
+            self._maybe_declare_mate(now)
             return POLL_WATCH
 
         # ── movement gate: the board changed and settled - but is it a COMPLETED piece move? ──
@@ -1065,6 +1097,7 @@ class AnalyzerThread(QThread):
     def _cycle_queued(self, sct, predictor) -> Optional[float]:
         """Read the oldest queued snapshot (already settled by the collector) through the same
         recognise -> validate -> track -> publish path as a live frame."""
+        self._vet_off = False
         shot = self._shots.pop()
         if shot is None:
             return None
@@ -1125,6 +1158,66 @@ class AnalyzerThread(QThread):
             self.log_message.emit(f"[{time.strftime('%H:%M:%S')}] Read was illegal (an arrow or highlight "
                                   f"on the board?) — matched the nearest legal position instead.")
         return fixed
+
+    def _explains_cached(self, placement: str) -> bool:
+        key = (self.tracker.board.board_fen() if self.tracker.board is not None else "", placement,
+               self.tracker.turn_known)
+        hit = self._explain_memo.get(key)
+        if hit is None:
+            if len(self._explain_memo) > 64:
+                self._explain_memo.clear()
+            hit = self._explain_memo[key] = self.tracker.explains(placement)
+        return hit
+
+    def _vet_placement(self, placement: str, small, bgr) -> str:
+        """Check unexplained reads for pixel-supported changes and piece-like texture."""
+        tk = self.tracker
+        if (not cfg["phantom_guard"] or self._vet_off or self._last_valid_fen is None
+                or tk.board is None or tk.result or self._explains_cached(placement)):
+            return placement
+        base_pm = board_from_placement(self._last_valid_fen).piece_map()
+        pm = board_from_placement(placement).piece_map()
+        bb = self._effective_bb()
+        changed = None
+        if self._vet_ref is not None and bb is not None and bb == self._ref_bb:
+            changed = changed_squares(self._vet_ref, small, bool(bb), SETTLE_PIXEL_THR)
+        kinds, squares = [], []
+        vetted = vet_read(base_pm, pm, changed)
+        if vetted.kind != "pass":
+            pm, kinds, squares = vetted.pieces, kinds + [vetted.kind], squares + list(vetted.ignored)
+        if bb is not None:
+            scores = occupancy_scores(square_texture(bgr), bool(bb))
+            trusted = None if changed is None else frozenset(range(64)) - changed
+            threshold = calibrate_occupancy(scores, base_pm, trusted)
+            pm2, vetoed = veto_flat(base_pm, pm, scores, threshold, changed)
+            if vetoed:
+                pm, kinds, squares = pm2, kinds + ["flat"], squares + list(vetoed)
+        if not kinds:
+            return placement
+        board = chess.Board(None)
+        board.set_piece_map(pm)
+        cleaned = board.board_fen()
+        if cleaned != self._last_valid_fen and not self._explains_cached(cleaned):
+            return placement
+        names = ", ".join(chess.square_name(sq) for sq in sorted(set(squares))[:6])
+        line = self._phantom.note(kinds[0], f"{'+'.join(kinds)} ({names})", time.monotonic())
+        if line:
+            self.log_message.emit(f"[{time.strftime('%H:%M:%S')}] {line}")
+        return cleaned
+
+    def _maybe_declare_mate(self, now: float) -> None:
+        tk = self.tracker
+        if (not cfg["auto_declare_mate"] or tk.board is None or tk.result or not tk.turn_known
+                or not self._mate_hold.armed()):
+            return
+        if not self._mate_hold.ready(tk.board.board_fen(), now):
+            return
+        if not tk.board.is_checkmate():
+            self._mate_hold.clear()
+            return
+        result = "1-0" if tk.board.turn == chess.BLACK else "0-1"
+        self.declare_result(result)
+        self._mate_hold.clear()
 
     def _recognise_and_confirm(self, sct, predictor, bgr, small, gscore, T0, T1, T2, cap_ts,
                                queued=False) -> float:
@@ -1259,12 +1352,16 @@ class AnalyzerThread(QThread):
             self._dlog(f"scan capture {(T1 - T0) * 1000:.0f} ms, validate {(T2 - T1) * 1000:.0f} ms, "
                        f"recognise {(T3 - T2r) * 1000:.0f} ms, conf {conf:.0%}")
 
+        placement = self._vet_placement(placement, small, bgr)
         if placement == self._last_valid_fen:
             self._emit_rec("unchanged", placement=placement)
             self._reset_candidate()
             self.tracker.gap_count = 0              # the read is back on the baseline: gaps not consecutive
             self._set_scan_state("idle")            # nothing new: back to blue
             self._read_small = small
+            self._vet_ref = small
+            self._ref_bb = self._effective_bb()
+            self._gap_pacer.reset()
             self._gate.resolve_forced(False)        # the doubtful change was only cosmetic: gate was right
             self._same_reads += 1
             self._gate.set_baseline(small, bgr)
@@ -1289,7 +1386,11 @@ class AnalyzerThread(QThread):
         self._same_reads = 0
         self._gate.set_baseline(small, bgr)
         self._last_shot_ts = max(self._last_shot_ts, cap_ts)
+        n0 = self._accept_n
         self._confirm(sct, placement, conf, bgr)
+        if self._accept_n != n0:
+            self._vet_ref = small
+            self._ref_bb = self._effective_bb()
         if self.tracker.gap_count == 0:
             self._set_scan_state("confirmed")       # position accepted: green success pop
         return POLL_WATCH
@@ -1331,6 +1432,9 @@ class AnalyzerThread(QThread):
     def _confirm(self, sct, placement, conf, bgr):
         self._try_restore(placement)
         tk = self.tracker
+        if (self._mate_hold.armed() and tk.board is not None
+                and placement != tk.board.board_fen()):
+            self._mate_hold.clear()
         if tk.result and placement != tk.result_fen:           # the board moved on (new game / takeback)
             tk.clear_override()
             self.log_message.emit(f"[{time.strftime('%H:%M:%S')}] [OVERRIDE] result cleared — the position changed.")
@@ -1344,6 +1448,12 @@ class AnalyzerThread(QThread):
                 placement, repaired = fixed, True
             else:
                 # 2) diagnosis (once per distinct read): which squares differ, nearest legal moves
+                gap_now = time.monotonic()
+                if cfg["phantom_guard"] and not self._gap_pacer.allow(gap_now):
+                    message = self._phantom.note("paced", "unexplained read paced", gap_now)
+                    if message:
+                        self.log_message.emit(f"[{time.strftime('%H:%M:%S')}] {message}")
+                    return
                 if placement != self._gap_diag_fen:
                     self._gap_diag_fen = placement
                     for line in describe_gap(tk.board, placement):
@@ -1360,6 +1470,7 @@ class AnalyzerThread(QThread):
             tk.gap_count = max(0, prev_gap - 1)                 # one jittery frame must not accumulate
         if not tr.gap:
             self._gap_seen = None
+            self._gap_pacer.reset()
         if self._gate.forced_pending and self._gate.resolve_forced(tr.move is not None and not tr.gap):
             self.log_message.emit(f"[{time.strftime('%H:%M:%S')}] Move gate: the piece check kept doubting real "
                                   f"moves on this board theme - using the cursor checks only.")
@@ -1376,14 +1487,19 @@ class AnalyzerThread(QThread):
                 self.toast.emit(f"Calibration saved: {created_prof.name}")
         if (cfg["auto_declare_mate"] and not tr.gap and tr.turn_known and not self.tracker.result
                 and tr.board.is_checkmate()):
-            res = "1-0" if tr.board.turn == chess.BLACK else "0-1"
-            ok, _m = self.tracker.declare_terminal(res)
-            if ok:
-                self.log_message.emit(f"[{time.strftime('%H:%M:%S')}] [MATE] auto-declared {res}")
-                self.toast.emit(f"Checkmate — {res}")
+            if cfg["phantom_guard"]:
+                if not repaired:
+                    self._mate_hold.arm(tr.board.board_fen(), time.monotonic())
+            else:
+                res = "1-0" if tr.board.turn == chess.BLACK else "0-1"
+                ok, _m = self.tracker.declare_terminal(res)
+                if ok:
+                    self.log_message.emit(f"[{time.strftime('%H:%M:%S')}] [MATE] auto-declared {res}")
+                    self.toast.emit(f"Checkmate — {res}")
         held = tr.gap and self.tracker.gap_count > 0   # unexplained read: last good baseline kept
         if not held:
             self._last_valid_fen = placement            # (a held gap is re-read until it settles)
+            self._accept_n += 1
             self._cur_tr = tr
         if tr.gap or not (cfg["fast_queue"] and self._shots.pending()):
             self._save_tracker()                        # (during a burst: once, when the queue has drained)

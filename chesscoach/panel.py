@@ -41,6 +41,7 @@ from .dialogs import EngineDownloadDialog, PositionViewer, SettingsDialog
 from .review import ReviewDialog
 from .training import TrainingStats
 from .tablebase import TablebaseProbe
+from .stability import EvalFilter
 
 
 
@@ -124,6 +125,7 @@ class ControlPanel(QMainWindow):
         self._mat_anim_done = False
         self._arrow_seq     = -1
         self._eval_seq      = -1
+        self._eval_filter   = EvalFilter()
         self._detected_bb: Optional[bool] = None
         self._dbg: dict     = {}
         self._maia_action_override = None      # (text, enabled) while a Maia install runs
@@ -1477,6 +1479,10 @@ class ControlPanel(QMainWindow):
         self.debug_overlay.set_board(ev.board)
         self._arrow_seq = ev.seq if ev.wants_arrows else -1
         self._eval_seq = ev.seq
+        if ev.changed:
+            self._eval_filter.begin(ev.seq, time.monotonic())
+        else:
+            self._eval_filter.rebind(ev.seq)
         if ev.result:                                      # declared / auto-declared result: bar shows +M / -M / 0.0
             self.eval_bar.mark_terminal(ev.result)
         else:
@@ -1598,6 +1604,15 @@ class ControlPanel(QMainWindow):
     def on_engine_restarted(self, engine):
         self.engine = engine
 
+    def _eval_apply(self, res, mate) -> None:
+        turn = res.board.turn
+        mate_white = None if mate is None else (int(mate) if turn == chess.WHITE else -int(mate))
+        if cfg["eval_smoothing"] and not self._eval_filter.offer(
+                res.seq, res.cp_white, mate_white, int(getattr(res, "depth", 0) or 0),
+                not res.partial, time.monotonic()):
+            return
+        self.eval_bar.set_score(res.cp_white, mate, turn)
+
     def on_result(self, res: AnalysisResult):
         if self._recorder is not None and self._recorder.active and not res.partial:
             self._recorder.record_engine_result(res)
@@ -1688,26 +1703,20 @@ class ControlPanel(QMainWindow):
 
         if res.purpose == "maia_eval":
             if res.seq == self._arrow_seq and cfg["show_eval_bar"]:
-                self.eval_bar.set_score(res.cp_white, None, res.board.turn)
+                self._eval_apply(res, None)
             self._refresh_hud()
             return
         if (res.purpose == "eval" and res.seq == self._eval_seq and res.lines
                 and cfg["show_eval_bar"] and self._arrow_seq != self._eval_seq):
             # opponent's move (no arrows): keep the bar live from the true side-to-move analysis
             sc = res.lines[0].score
-            self.eval_bar.set_score(
-                res.cp_white,
-                sc.pov(res.board.turn).mate() if sc is not None and sc.is_mate() else None,
-                res.board.turn)
+            self._eval_apply(res, sc.pov(res.board.turn).mate() if sc is not None and sc.is_mate() else None)
         if res.purpose != "arrows" or res.seq != self._arrow_seq:
             self._refresh_hud()
             return
         if (res.lines and cfg["show_eval_bar"] and cfg["engine_mode"] != "maia"):
             sc = res.lines[0].score
-            self.eval_bar.set_score(
-                res.cp_white,
-                sc.pov(res.board.turn).mate() if sc is not None and sc.is_mate() else None,
-                res.board.turn)
+            self._eval_apply(res, sc.pov(res.board.turn).mate() if sc is not None and sc.is_mate() else None)
         pv_lines = [ln for ln in res.lines if ln.moves][:3]
         moves = [ln.moves[0] for ln in pv_lines]
         self.moves_view.set_lines(res.board, pv_lines)

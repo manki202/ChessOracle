@@ -79,6 +79,8 @@ DEFAULTS = {
     "show_threats":     False,    # highlight hanging pieces and immediate captures
     "training_mode":    False,    # hide hints until a move is played or Space reveals them
     "training_stats":   "{}",     # rolling training score (JSON)
+    "phantom_guard":    True,
+    "eval_smoothing":   True,
     "cfg_ver":          1,
 }
 

@@ -23,6 +23,7 @@ from .constants import (
     C_BG, C_SURFACE, C_BORDER, C_BORDER_HI, C_TEXT, C_MUTED, C_FAINT, C_ACCENT, C_ACCENT_H,
     C_ACCENT_P, C_GREEN_DARK, C_SKY, C_DANGER, C_DANGER_H, C_DANGER_P, C_OK, C_WARN, CLASS_COLORS
 )
+from .stability import DelayedFlag
 from .config import cfg
 from .chesslogic import eval_bar_fraction
 from .vision import snap_rect_to_capture_grid
@@ -277,6 +278,7 @@ class EvalBar(QWidget):
         self._disp_to  = 0.0
         self._flash    = 0.0                    # 1 -> 0 pulse along the split after a big swing
         self._stale    = False                  # a new position is being analysed: dim the number
+        self._stale_flag = DelayedFlag(0.35)
         self._stale_a  = 1.0
         self._frozen   = False                  # awaiting a confirmed move: scores are held back, bar stands still
         self._pending_cp = None                 # newest score that arrived while frozen: (cp_white, mate, turn)
@@ -335,6 +337,7 @@ class EvalBar(QWidget):
         if cp is None and m is not None:
             cp = 1000.0 if m > 0 else -1000.0
         self._cp, self._mate = cp, m
+        self._stale_flag.cancel()
         self._stale = False
         self._disp_to = 0.0 if cp is None else cp
         self._retarget(eval_bar_fraction(cp), pulse=True)
@@ -345,7 +348,7 @@ class EvalBar(QWidget):
         if reason and self._term is None:
             self._frozen = True
         if self._cp is not None and not self._stale:
-            self._stale = True
+            self._stale_flag.request(time.monotonic())
             self._wake()
 
     def mark_fresh(self):
@@ -360,6 +363,7 @@ class EvalBar(QWidget):
         self._frozen, self._pending_cp, self._term = False, None, str(result)
         self._mate = None
         self._cp = 1000.0 if result == "1-0" else (-1000.0 if result == "0-1" else 0.0)
+        self._stale_flag.cancel()
         self._stale = False
         self._disp_to = self._cp
         self._retarget(eval_bar_fraction(self._cp), pulse=True)
@@ -371,6 +375,7 @@ class EvalBar(QWidget):
 
     def clear(self):
         self._cp = self._mate = None
+        self._stale_flag.cancel()
         self._stale = False
         self._frozen, self._pending_cp, self._term = False, None, None
         self._disp_to = 0.0
@@ -380,7 +385,7 @@ class EvalBar(QWidget):
         sp = self._spring
         delta = target - sp.target
         sp.retarget(target)
-        sp.freq = 2.0 + 2.6 * min(1.0, abs(target - sp.x) * 2.0)     # bigger swing -> snappier, small -> glide
+        sp.zeta = 1.0 if abs(target - sp.x) < 0.04 else 0.82
         if pulse and abs(delta) >= self.FLASH_MIN:
             self._flash = 1.0
         if self._active and self.isVisible():
@@ -399,6 +404,8 @@ class EvalBar(QWidget):
         now = time.monotonic()
         dt = min(0.05, max(0.0, now - self._last_t))
         self._last_t = now
+        if self._stale_flag.pending() and self._stale_flag.poll(now):
+            self._stale = True
         self._spring.step(dt)
         self._disp += (self._disp_to - self._disp) * (1.0 - math.exp(-dt * 14.0))
         if abs(self._disp_to - self._disp) < 0.6:
@@ -411,7 +418,7 @@ class EvalBar(QWidget):
         if abs(ta - self._stale_a) < 0.01:
             self._stale_a = ta
         if (self._spring.settled() and self._disp == self._disp_to and self._flash == 0.0
-                and self._stale_a == ta):
+                and self._stale_a == ta and not self._stale_flag.pending()):
             self._timer.stop()
         self.update()
 

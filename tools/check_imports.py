@@ -89,10 +89,13 @@ def check_undefined_names(py_files: List[pathlib.Path]) -> List[str]:
                 continue
             local_bound: Set[str] = set()
             if isinstance(node, ast.If):
+                is_main_guard = ast.unparse(node.test) == "__name__ == '__main__'"
                 for sub in ast.walk(node):
                     if isinstance(sub, (ast.Import, ast.ImportFrom)):
                         for a in sub.names:
                             local_bound.add(a.asname or a.name.split(".")[0])
+                    elif is_main_guard and isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Store):
+                        local_bound.add(sub.id)
             refs = inventory._node_free_refs(node)
             undef = sorted(refs - bound - local_bound - builtin_set)
             if undef:

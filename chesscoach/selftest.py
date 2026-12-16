@@ -44,6 +44,7 @@ from .overlays import arrow_geometry, eval_bar_rect
 from .training import TrainingStats
 from .tablebase import TablebaseProbe
 from .review import critical_moments, annotated_pgn
+from .stability import EvalFilter, stability_checks
 
 
 
@@ -85,6 +86,9 @@ def run_self_checks() -> int:
         nonlocal ok
         print(("PASS  " if cond else "FAIL  ") + name)
         ok = ok and bool(cond)
+
+    for stability_name, stability_ok, _detail in stability_checks():
+        check(stability_name, stability_ok)
 
     # accuracy maths
     check("winPct(0) == 50", abs(win_pct(0) - 50.0) < 1e-9)
@@ -141,7 +145,7 @@ def run_self_checks() -> int:
 
     # board detection inside a loose selection
     for bb in (False, True):
-        img, (bx, by, bs) = _synthetic_board(black_bottom=bb)
+        img, (bx, by, bs) = _synthetic_board(size=256, black_bottom=bb)
         res = BoardDetector.detect(img)
         final_box = snap_board_edges(img, (res.x, res.y, res.s)) if res is not None else None
         good = final_box is not None and abs(final_box[0] - bx) <= 2 and abs(final_box[1] - by) <= 2 and abs(final_box[2] - bs) <= 3
@@ -375,6 +379,16 @@ def run_self_checks() -> int:
         eb.render(img)
         px = sum(1 for y in range(0, 300, 3) for x in range(14) if QColor(img.pixel(x, y)).alpha() > 0)
         eb_ok = px / float(100 * 14) >= 0.30 and eb._cp == 150.0 and eb._label_text() == "+1.5"
+        eb.mark_fresh()
+        eb.set_score(150, None, chess.WHITE)
+        eb.mark_stale()
+        stale_requested = eb._stale_flag.pending() and not eb._stale
+        stale_started = eb._stale_flag._t
+        stale_waits = (stale_started is not None
+                       and not eb._stale_flag.poll(stale_started + 0.34) and not eb._stale)
+        eb.set_score(150, None, chess.WHITE)
+        stale_cancelled = (not eb._stale and not eb._stale_flag.pending()
+                           and eb._cp == 150.0 and eb._label_text() == "+1.5")
         mb = MaterialBar()
         mb.resize(300, 46)
         mb.set_board(chess.Board())
@@ -384,6 +398,8 @@ def run_self_checks() -> int:
         mb.render(img2)
         px2 = sum(1 for y in range(46) for x in range(0, 300, 2) if QColor(img2.pixel(x, y)).alpha() > 0)
         mb_ok = mb._stale and mb._white == 39 and mb._black == 39 and px2 > 0
+        check("evalbar_delayed_stale: delay holds stale state; fresh score cancels it without blanking",
+              stale_requested and stale_waits and stale_cancelled)
         check("bars_no_blank_on_stale: eval bar and material bar keep fill, score and counts", eb_ok and mb_ok)
     except Exception as exc:
         print(f"SKIP  bars_no_blank_on_stale (Qt headless unavailable: {exc})")
@@ -424,6 +440,234 @@ def run_self_checks() -> int:
         rc, rep_lines = replay_session(tmpdir, no_engine=True)
         check("test_replay_roundtrip: 6 recorded frames replay with 0 diffs",
               rc == 0 and any("6 frame(s)" in l for l in rep_lines))
+
+    # ── Stability integration: pixel vetting, frozen reads, and paced gaps ───
+    old_phantom_guard = cfg.v.get("phantom_guard")
+    old_force_orientation = cfg.v.get("force_orientation")
+    old_auto_mate = cfg.v.get("auto_declare_mate")
+    cfg.v["phantom_guard"] = True
+    cfg.v["force_orientation"] = "white_bottom"
+    cfg.v["auto_declare_mate"] = True
+    try:
+        def _small_frame():
+            return np.full((32, 32, 3), 80, np.uint8)
+
+        def _move_pixels(frame):
+            moved_frame = frame.copy()
+            for rank, file in ((1, 4), (3, 4)):
+                row = 7 - rank
+                moved_frame[row * 4:(row + 1) * 4, file * 4:(file + 1) * 4, :] = 160
+            return moved_frame
+
+        def _new_analyzer(geom):
+            thread = AnalyzerThread((0, 0, 64, 64), 1.0, _NoopW())
+            thread._geom = geom
+            thread._stored = None
+            thread._update_orientation = lambda _est: None
+            thread._save_tracker = lambda: None
+            return thread
+
+        board_image, (board_x, board_y, board_size) = _synthetic_board(size=256)
+        still_base = np.ascontiguousarray(
+            board_image[board_y:board_y + board_size, board_x:board_x + board_size])
+        still_small = settle_pixels(still_base)
+        stability_geom = make_geometry((0, 0, 256, 256), (0, 0, 256), 1.0, "stability", 1.0)
+        still_start = chess.Board()
+        still_ghost = still_start.copy()
+        still_ghost.remove_piece_at(chess.H2)
+        still_ghost.set_piece_at(chess.H3, chess.Piece(chess.ROOK, chess.WHITE))
+        still_pred = _SeqPred([still_start.fen(), still_ghost.fen()])
+        still_thread = _new_analyzer(stability_geom)
+        still_published = []
+        still_thread.position_confirmed.connect(still_published.append, Qt.DirectConnection)
+        tick = time.perf_counter()
+        still_thread._recognise_and_confirm(None, still_pred, still_base, still_small, 1.0,
+                                            tick, tick, tick, 1.0)
+        for read_idx in range(40):
+            tick = time.perf_counter()
+            still_thread._recognise_and_confirm(None, still_pred, still_base, still_small, 1.0,
+                                                tick, tick, tick, float(read_idx + 2))
+        check("phantom_still_frame: 40 hallucinated reads do not publish or restart history",
+              len(still_published) == 1 and still_pred._i == 41
+              and still_thread.tracker.board.board_fen() == chess.STARTING_BOARD_FEN
+              and still_thread.tracker.gap_count == 0)
+
+        def _textured_board(board, flat_squares=()):
+            image = np.full((128, 128, 3), 100, np.uint8)
+            yy, xx = np.indices((16, 16))
+            for square in chess.SQUARES:
+                row, col = 7 - chess.square_rank(square), chess.square_file(square)
+                block = image[row * 16:(row + 1) * 16, col * 16:(col + 1) * 16]
+                if square in flat_squares:
+                    block[:] = 175
+                elif board.piece_at(square):
+                    low, high = (170, 250) if board.piece_at(square).color else (5, 85)
+                    pattern = np.where((xx + yy) % 2, high, low).astype(np.uint8)
+                    block[:] = pattern[:, :, None]
+            return image
+
+        flat_base = chess.Board("r3k2r/pp1p1ppp/8/2p5/3P4/8/PP1NPPPP/R3K2R b KQkq - 0 1")
+        flat_after = flat_base.copy()
+        flat_after.push_san("cxd4")
+        flat_ghost = flat_after.copy()
+        flat_ghost.set_piece_at(chess.C5, chess.Piece(chess.ROOK, chess.WHITE))
+        flat_image = _textured_board(flat_after, {chess.C5})
+        flat_small_ref = np.full((32, 32, 3), 80, np.uint8)
+        flat_small_read = flat_small_ref.copy()
+        for square in (chess.C5, chess.D4):
+            row, col = 7 - chess.square_rank(square), chess.square_file(square)
+            flat_small_read[row * 4:(row + 1) * 4, col * 4:(col + 1) * 4, :] = 160
+        flat_thread = _new_analyzer(make_geometry((0, 0, 128, 128), (0, 0, 128), 1.0, "flat-rook", 1.0))
+        flat_thread.tracker.board = flat_base.copy(stack=False)
+        flat_thread.tracker.turn_known = True
+        flat_thread.tracker.source = "history"
+        flat_thread._last_valid_fen = flat_base.board_fen()
+        flat_thread._vet_ref = flat_small_ref
+        flat_thread._ref_bb = False
+        flat_logs = []
+        flat_thread.log_message.connect(flat_logs.append, Qt.DirectConnection)
+        vetted_flat = flat_thread._vet_placement(flat_ghost.board_fen(), flat_small_read, flat_image)
+        flat_thread._confirm(None, vetted_flat, 0.95, flat_image)
+        check("phantom_flat_rook: tinted empty c5 is removed while textured d4 pawn is tracked",
+              vetted_flat == flat_after.board_fen()
+              and flat_thread.tracker.board.board_fen() == flat_after.board_fen()
+              and flat_thread.tracker.board.piece_at(chess.C5) is None
+              and flat_thread.tracker.board.piece_at(chess.D4) == chess.Piece(chess.PAWN, chess.BLACK)
+              and flat_thread.tracker.gap_count == 0
+              and any("[PHANTOM]" in line and "flat" in line for line in flat_logs)
+              and not any("[GAP]" in line for line in flat_logs))
+
+        move_base = _small_frame()
+        move_pixels = _move_pixels(move_base)
+        ghost_read = still_start.copy()
+        ghost_read.push_san("e4")
+        ghost_read.remove_piece_at(chess.A2)
+        ghost_read.set_piece_at(chess.A3, chess.Piece(chess.KNIGHT, chess.WHITE))
+        move_pred = _SeqPred([still_start.fen(), ghost_read.fen()])
+        small_geom = make_geometry((0, 0, 64, 64), (0, 0, 64), 1.0, "stability-small", 1.0)
+        move_thread = _new_analyzer(small_geom)
+        move_published = []
+        move_thread.position_confirmed.connect(move_published.append, Qt.DirectConnection)
+        tick = time.perf_counter()
+        move_thread._recognise_and_confirm(None, move_pred, move_base, move_base.copy(), 1.0,
+                                           tick, tick, tick, 1.0)
+        tick = time.perf_counter()
+        move_thread._recognise_and_confirm(None, move_pred, move_pixels, move_pixels.copy(), 1.0,
+                                           tick, tick, tick, 2.0)
+        expected_move = still_start.copy()
+        expected_move.push_san("e4")
+        check("phantom_real_move_with_ghost: e2e4 is accepted and unsupported a2/a3 changes removed",
+              len(move_published) == 2 and move_thread.tracker.board.board_fen() == expected_move.board_fen()
+              and move_thread.tracker.board.piece_at(chess.A3) is None
+              and move_thread._phantom.merged == 1)
+
+        gap_thread = _new_analyzer(small_geom)
+        gap_start = chess.Board()
+        gap_thread.tracker.update(gap_start.board_fen())
+        gap_thread._last_valid_fen = gap_start.board_fen()
+        gap_thread._repair_noisy_read = lambda *_args: None
+        gap_thread._gap_pacer.reset()
+        gap_read = gap_start.copy()
+        gap_read.push_san("e4")
+        gap_read.push_san("e5")
+        fake_now = [10.0]
+        original_monotonic = time.monotonic
+        try:
+            time.monotonic = lambda: fake_now[0]
+            for gap_idx in range(21):
+                fake_now[0] = 10.0 + gap_idx * 0.1
+                gap_thread._confirm(None, gap_read.board_fen(), 0.95, still_base)
+        finally:
+            time.monotonic = original_monotonic
+        check("phantom_held_real_move: repeated unexplained read counts one gap per 0.75 seconds",
+              gap_thread.tracker.gap_count == 3 and gap_thread._gap_pacer.held == 18
+              and gap_thread._phantom.paced == 18)
+
+        before_mate = chess.Board()
+        for san in ("f3", "e5", "g4"):
+            before_mate.push_san(san)
+        mate_board = before_mate.copy()
+        mate_board.push_san("Qh4#")
+        mate_thread = _new_analyzer(small_geom)
+        mate_thread.tracker.board = before_mate.copy(stack=False)
+        mate_thread.tracker.turn_known = True
+        mate_thread.tracker.source = "history"
+        mate_thread._last_valid_fen = before_mate.board_fen()
+        mate_thread._repair_noisy_read = lambda *_args: None
+        mate_thread._profile_learner.on_confirmed_move = lambda *_args: None
+        mate_logs, mate_toasts, mate_events = [], [], []
+        mate_thread.log_message.connect(mate_logs.append, Qt.DirectConnection)
+        mate_thread.toast.connect(mate_toasts.append, Qt.DirectConnection)
+        mate_thread.position_confirmed.connect(mate_events.append, Qt.DirectConnection)
+        fake_now = [20.0]
+        original_monotonic = time.monotonic
+        try:
+            time.monotonic = lambda: fake_now[0]
+            mate_thread._confirm(None, mate_board.board_fen(), 0.95, move_base)
+            mate_thread._maybe_declare_mate(20.5)
+            fake_now[0] = 20.5
+            mate_thread._confirm(None, before_mate.board_fen(), 0.95, move_base)
+            mate_thread._maybe_declare_mate(20.5)
+            replaced_mate_held = (not mate_thread._mate_hold.armed()
+                                  and mate_thread._pending_result is None)
+
+            fake_now[0] = 21.0
+            mate_thread._confirm(None, mate_board.board_fen(), 0.95, move_base)
+            mate_thread._maybe_declare_mate(21.99)
+            stable_mate_waited = mate_thread._pending_result is None
+            mate_thread._maybe_declare_mate(22.01)
+            mate_thread._maybe_declare_mate(22.02)
+        finally:
+            time.monotonic = original_monotonic
+        mate_thread._apply_pending_result()
+        mate_thread._publish(mate_thread._cur_tr, reanalysis=True)
+        check("mate_hold: replacement at 0.5s cancels; same mate stable 1s declares once via result path",
+              replaced_mate_held and stable_mate_waited
+              and mate_thread.tracker.result == "0-1" and mate_thread._pending_result is None
+              and sum("result declared 0-1" in line for line in mate_logs) == 1
+              and mate_toasts.count("Result 0-1") == 1
+              and sum(getattr(event, "result", "") == "0-1" for event in mate_events) == 1)
+    finally:
+        if old_phantom_guard is None:
+            cfg.v.pop("phantom_guard", None)
+        else:
+            cfg.v["phantom_guard"] = old_phantom_guard
+        if old_force_orientation is None:
+            cfg.v.pop("force_orientation", None)
+        else:
+            cfg.v["force_orientation"] = old_force_orientation
+        if old_auto_mate is None:
+            cfg.v.pop("auto_declare_mate", None)
+        else:
+            cfg.v["auto_declare_mate"] = old_auto_mate
+
+    # ── Eval panel gate: jittery progressive results should touch the bar sparingly ──
+    from .panel import ControlPanel
+    old_eval_smoothing = cfg.v.get("eval_smoothing")
+    cfg.v["eval_smoothing"] = True
+    try:
+        class _RecordingEvalBar:
+            def __init__(self): self.scores = []
+            def set_score(self, cp, mate, turn): self.scores.append((cp, mate, turn))
+
+        filtered = EvalFilter()
+        filtered.begin(1, time.monotonic())
+        recording_bar = _RecordingEvalBar()
+        panel_stub = SimpleNamespace(_eval_filter=filtered, eval_bar=recording_bar)
+        eval_board = chess.Board()
+        for depth in range(1, 21):
+            result = SimpleNamespace(seq=1, cp_white=100.0 + (1 if depth % 2 else -1),
+                                     board=eval_board, depth=depth, partial=True)
+            ControlPanel._eval_apply(panel_stub, result, None)
+        final_result = SimpleNamespace(seq=1, cp_white=112.0, board=eval_board, depth=20, partial=False)
+        ControlPanel._eval_apply(panel_stub, final_result, None)
+        check("evalfilter_panel: depth 1-20 jitter plus final score applies at most three bar updates",
+              len(recording_bar.scores) <= 3 and len(recording_bar.scores) >= 1)
+    finally:
+        if old_eval_smoothing is None:
+            cfg.v.pop("eval_smoothing", None)
+        else:
+            cfg.v["eval_smoothing"] = old_eval_smoothing
 
     # ── Batch 1.2: diagnostics bundle has expected members & no home paths ────
     with tempfile.TemporaryDirectory() as tmpdir:

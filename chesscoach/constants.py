@@ -9,7 +9,7 @@ from typing import Tuple
 APP_NAME        = "ChessOracle"
 
 
-APP_VERSION = "2.7.5"
+APP_VERSION = "2.7.7"
 
 
 ORG_NAME        = "ChessOracle"

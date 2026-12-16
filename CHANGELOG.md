@@ -1,3 +1,11 @@
+CHANGELOG 2.7.7
+  * STABILITY: added texture-aware filtering for phantom placements, a one-second stable-mate hold,
+    and position-aware evaluation smoothing alongside paced unexplained reads and delayed stale-score dimming.
+  * NOT DONE: live Chess.com/Lichess board, engine/overlay, and `[PHANTOM]`/`[GAP]`/mate-log verification.
+CHANGELOG 2.7.6
+  * STABILITY: added pixel-supported phantom-read filtering, paced unexplained reads, depth/dead-band
+    evaluation filtering, and delayed stale-score dimming with a gentler eval-bar spring.
+  * Manual real-board play, engine/overlay behavior, and live `[PHANTOM]`/`[GAP]` log verification: Not done
 CHANGELOG 2.7.5
   * REBRAND: the app window, settings identity, data directory, log, diagnostics, and PGN labels
     are now ChessOracle. Existing ChessCoach settings are copied into the new settings identity.
