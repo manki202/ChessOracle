@@ -1,3 +1,8 @@
+CHANGELOG 2.7.8
+  * WINDOWS RELEASE: added a per-user installer with a required fair-play acknowledgment. The app searches
+    for Stockfish and downloads the official Windows build when no engine is configured; a fresh download
+    now activates immediately without requiring an app restart.
+  * NOT DONE: live-board/engine verification and testing the installer across clean Windows machines.
 CHANGELOG 2.7.7
   * STABILITY: added texture-aware filtering for phantom placements, a one-second stable-mate hold,
     and position-aware evaluation smoothing alongside paced unexplained reads and delayed stale-score dimming.

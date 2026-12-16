@@ -22,7 +22,7 @@ import chess.engine
 from PyQt5.QtCore import QThread, QObject, QSettings, pyqtSignal
 
 from .constants import (
-    APP_NAME, ORG_NAME, MAX_ANALYSIS_SECONDS, CACHE_SIZE, BACKOFF_BASE, BACKOFF_CAP,
+    APP_NAME, APP_VERSION, ORG_NAME, MAX_ANALYSIS_SECONDS, CACHE_SIZE, BACKOFF_BASE, BACKOFF_CAP,
     SUCCESS_RESTORE_AFTER, MINIMAL_DEPTH_CAP, MAIA_ELO_MIN, MAIA_ELO_MAX, ENGINE_TIERS,
     SF_REPO_API, SF_DOWNLOAD_DIR, SF_UPDATE_CHECK_INTERVAL, ENGINE_KINDS, APP_DIR
 )
@@ -243,7 +243,7 @@ def download_stockfish(progress_cb=None, cancel=None, skip_tag: str = "") -> Tup
     -> (ok, message, tag, destination). `skip_tag` equal to the latest tag = already up to date (ok, no path)."""
     def cancelled() -> bool:
         return bool(cancel is not None and cancel.is_set())
-    req = urllib.request.Request(SF_REPO_API, headers={"User-Agent": "ChessOracle/2.7.5",
+    req = urllib.request.Request(SF_REPO_API, headers={"User-Agent": f"{APP_NAME}/{APP_VERSION}",
                                                        "Accept": "application/vnd.github+json"})
     with urllib.request.urlopen(req, timeout=20) as response:
         release = json.loads(response.read().decode("utf-8"))
@@ -259,7 +259,7 @@ def download_stockfish(progress_cb=None, cancel=None, skip_tag: str = "") -> Tup
     if not url:
         return False, "No Windows universal asset in the latest release.", tag, ""
     buf = io.BytesIO()
-    with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "ChessOracle/2.7.5"}),
+    with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": f"{APP_NAME}/{APP_VERSION}"}),
                                 timeout=60) as response:
         total = int(response.headers.get("Content-Length") or 0)
         got = 0
@@ -393,8 +393,7 @@ class StockfishUpdater(QObject):
             settings.setValue("stockfish_path", destination)
             settings.sync()
             engine_registry.update_path("stockfish", destination, tag)
-            self.log_message.emit(
-                f"Stockfish updated to {tag}. Restart the engine manually to use the new binary.")
+            self.log_message.emit(f"Stockfish updated to {tag}.")
             self.installed.emit(destination)
             self.state_changed.emit(tag, destination)
         except (urllib.error.HTTPError, urllib.error.URLError):

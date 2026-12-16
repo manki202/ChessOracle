@@ -1,6 +1,6 @@
 [project]
 name = "chessoracle"
-version = "2.7.5"
+version = "2.7.8"
 description = "ChessOracle chess analysis overlay (PyQt5 + python-chess + OpenCV/mss + Stockfish/Maia)"
 requires-python = ">=3.10"
 

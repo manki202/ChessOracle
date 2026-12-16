@@ -198,10 +198,14 @@ class ControlPanel(QMainWindow):
 
     def _on_stockfish_updated(self, path):
         current = str(cfg["stockfish_path"] or "").strip()
-        if not current or path_is_within(current, SF_DOWNLOAD_DIR):
-            cfg["stockfish_path"] = path
-            cfg.sync()
-        # Deliberately do not restart the live engine automatically.
+        if current and not path_is_within(current, SF_DOWNLOAD_DIR):
+            return
+        cfg["stockfish_path"] = path
+        cfg.sync()
+        if self.engine is None and cfg["engine_mode"] == "stockfish":
+            self._reload_engine()
+            if self.engine is not None:
+                self.show_toast("Stockfish installed and ready.")
 
     def _first_run(self):
         if not cfg["fair_play_ack"]:

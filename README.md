@@ -48,11 +48,12 @@ python Chess.py --replay <session_dir>
 
 ChessOracle supports UCI engines, including Stockfish and Maia. Download or register an engine through the in-app engine menu; engine binaries and neural-network model files are not shipped here. Syzygy tablebase files are optional and must be provided separately through the app settings.
 
+On Windows, the installer displays a fair-play acknowledgment before setup. On first launch, ChessOracle searches for an existing Stockfish engine and downloads the official Windows build if none is configured. Maia is optional and can be installed from the app. Neither engine binaries nor model files are bundled in the installer.
+
 ## Releasing
 
 1. Run `python Chess.py --selftest` and confirm `ALL OK`.
 2. Copy the project into a clean release directory, exclude generated/binary/private files, and scan for credentials and personal paths.
 3. Stage explicit project paths, commit with the release version, push `main`, and push the matching version tag.
-4. Build a one-folder Windows distribution with PyInstaller in an isolated environment.
-5. Smoke-test the executable with `--selftest`, zip the output folder, and report the archive size. Unsigned PyInstaller builds may be flagged by antivirus software.
-6. Publish a GitHub release for the tag, attach the Windows archive, and use that version's CHANGELOG entry as the release notes.
+4. Ensure Inno Setup 6 is installed (`winget install --id JRSoftware.InnoSetup --exact --scope user` if needed). Run `powershell -ExecutionPolicy Bypass -File tools\build_windows_release.ps1` to build the one-folder app, run its self-test, and compile a per-user Windows installer. By default, release files go in a new sibling folder named `ChessOracle-Release-v<APP_VERSION>`.
+5. Attach `ChessOracle-v<APP_VERSION>-Setup.exe` to the GitHub release for the matching tag and use that version's CHANGELOG entry as the release notes. Unsigned PyInstaller builds may be flagged by antivirus software.

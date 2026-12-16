@@ -20,7 +20,7 @@ from PyQt5.QtGui import QColor, QImage
 
 from .constants import (
     SHOT_POLL, SHOT_QUEUE_MAX, SHOT_LAG, SHOT_BACKOFF_MAX, SHOT_BACKOFF_SECS, GAP_RESET_LIMIT,
-    EVAL_BAR_WIDTH, EVAL_BAR_GAP, ARROW_TIP_GAP, ENGINE_TIERS
+    EVAL_BAR_WIDTH, EVAL_BAR_GAP, ARROW_TIP_GAP, ENGINE_TIERS, SF_DOWNLOAD_DIR
 )
 from .config import cfg, EngineSpec, EngineRegistry
 from .chesslogic import (
@@ -668,6 +668,52 @@ def run_self_checks() -> int:
             cfg.v.pop("eval_smoothing", None)
         else:
             cfg.v["eval_smoothing"] = old_eval_smoothing
+
+    # ── First-run Stockfish download activates only when no engine is running ──
+    from . import panel as panel_module
+
+    class _EngineConfig:
+        def __init__(self, path, mode="stockfish"):
+            self.values = {"stockfish_path": path, "engine_mode": mode}
+        def __getitem__(self, key): return self.values[key]
+        def __setitem__(self, key, value): self.values[key] = value
+        def sync(self): pass
+
+    class _StockfishUpdatePanel:
+        def __init__(self, engine=None):
+            self.engine = engine
+            self.reload_count = 0
+            self.toasts = []
+        def _reload_engine(self):
+            self.reload_count += 1
+            self.engine = object()
+        def show_toast(self, message): self.toasts.append(message)
+
+    previous_panel_cfg = panel_module.cfg
+    try:
+        download_path = os.path.join(SF_DOWNLOAD_DIR, "stockfish.exe")
+        panel_module.cfg = _EngineConfig("")
+        first_run_panel = _StockfishUpdatePanel()
+        ControlPanel._on_stockfish_updated(first_run_panel, download_path)
+        activated = (first_run_panel.reload_count == 1
+                     and panel_module.cfg["stockfish_path"] == download_path
+                     and first_run_panel.toasts == ["Stockfish installed and ready."])
+
+        panel_module.cfg = _EngineConfig(os.path.join(SF_DOWNLOAD_DIR, "stockfish.exe"))
+        active_engine = object()
+        running_panel = _StockfishUpdatePanel(active_engine)
+        ControlPanel._on_stockfish_updated(running_panel, download_path)
+        preserved = running_panel.engine is active_engine and running_panel.reload_count == 0
+
+        panel_module.cfg = _EngineConfig("C:\\custom\\stockfish.exe")
+        custom_panel = _StockfishUpdatePanel()
+        ControlPanel._on_stockfish_updated(custom_panel, download_path)
+        custom_preserved = (panel_module.cfg["stockfish_path"] == "C:\\custom\\stockfish.exe"
+                            and custom_panel.reload_count == 0)
+    finally:
+        panel_module.cfg = previous_panel_cfg
+    check("first_run_engine: downloaded Stockfish activates if missing, preserves running/custom engines",
+          activated and preserved and custom_preserved)
 
     # ── Batch 1.2: diagnostics bundle has expected members & no home paths ────
     with tempfile.TemporaryDirectory() as tmpdir:
